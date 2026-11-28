@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::cli::AppError;
 use crate::oauth2::AccessTokenError;
-use crate::request::RequestError;
+use crate::request::{RequestError, TokenSource};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Format {
@@ -14,7 +14,13 @@ pub enum Format {
     Json,
 }
 
-pub fn response(status: StatusCode, headers: &HeaderMap, body: &str, elapsed: Duration) -> String {
+pub fn response(
+    status: StatusCode,
+    headers: &HeaderMap,
+    body: &str,
+    elapsed: Duration,
+    token: TokenSource,
+) -> String {
     let mut by_name = Map::new();
     for name in headers.keys() {
         let values = headers
@@ -29,12 +35,13 @@ pub fn response(status: StatusCode, headers: &HeaderMap, body: &str, elapsed: Du
         "headers": by_name,
         "body": body,
         "duration_ms": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        "token": token.as_str(),
     })
     .to_string()
 }
 
-pub fn snippet(curl: &str) -> String {
-    json!({ "curl": curl }).to_string()
+pub fn snippet(curl: &str, token: TokenSource) -> String {
+    json!({ "curl": curl, "token": token.as_str() }).to_string()
 }
 
 pub fn error(e: &AppError) -> String {
@@ -93,18 +100,20 @@ mod test {
             &headers,
             "{\"x\":1}",
             Duration::from_millis(42),
+            TokenSource::Cache,
         ));
         assert_eq!(out["status"], 404);
         assert_eq!(out["headers"]["set-cookie"], json!(["a=1", "b=2"]));
         assert_eq!(out["body"], "{\"x\":1}");
         assert_eq!(out["duration_ms"], 42);
+        assert_eq!(out["token"], "cache");
     }
 
     #[test]
     fn a_snippet_is_wrapped_in_an_object() {
         assert_eq!(
-            parsed(&snippet("curl 'https://a'")),
-            json!({ "curl": "curl 'https://a'" })
+            parsed(&snippet("curl 'https://a'", TokenSource::Issued)),
+            json!({ "curl": "curl 'https://a'", "token": "issued" })
         );
     }
 
@@ -143,6 +152,7 @@ mod test {
                 &HeaderMap::new(),
                 &body,
                 Duration::ZERO,
+                TokenSource::Issued,
             ));
             prop_assert_eq!(out["body"].as_str(), Some(body.as_str()));
         }

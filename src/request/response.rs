@@ -1,13 +1,28 @@
 use reqwest::Response as ReqwestResult;
 
-#[derive(Debug)]
-pub enum Response {
-    Dispatched(ReqwestResult),
-    SnippetGenerated(String),
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TokenSource {
+    Cache,
+    Issued,
 }
 
-impl From<ReqwestResult> for Response {
-    fn from(r: ReqwestResult) -> Self {
-        Response::Dispatched(r)
+impl TokenSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TokenSource::Cache => "cache",
+            TokenSource::Issued => "issued",
+        }
     }
+}
+
+#[derive(Debug)]
+pub enum Response {
+    Dispatched {
+        response: ReqwestResult,
+        token: TokenSource,
+    },
+    SnippetGenerated {
+        snippet: String,
+        token: TokenSource,
+    },
 }

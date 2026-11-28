@@ -26,37 +26,45 @@ USAGE:
     aurl-rust [OPTIONS] <URL>
 
 ARGS:
-    <URL>    
+    <URL>    Request URL
 
 OPTIONS:
         --auth-header-template <AUTH_HEADER_TEMPLATE>
-            [default: ]
+            Custom auth header "NAME=VALUE" with a $token placeholder (overrides
+            default_auth_header_template in the profile)
+
+        --callback-port <CALLBACK_PORT>
+            Override the port of the redirect URL for authorization_code grant (used for both
+            redirect_uri and the local callback server)
 
     -d, --data <DATA>
-            
+            Request body
 
     -h, --help
             Print help information
 
-    -H, --header <HEADER>...
-            
+    -H, --header <HEADER>
+            Request header "NAME: VALUE". Can be specified multiple times
 
         --output <OUTPUT>
-            Output Option (case insensitive). curl: Output curl command snippet. none: Call URL with
-            Got AccessToken [default: none]
+            Output mode (case insensitive). curl: print a curl command instead of sending. none:
+            send the request and print the response body [default: none]
 
     -p, --profile <PROFILE>
-            [default: default]
+            Profile name in ~/.aurl/profiles [default: default]
 
         --timeout <TIMEOUT>
-            [default: 30]
+            Timeout in seconds for the token request and the API request [default: 30]
 
     -v, --verbose
-            A level of verbosity, and can be used multiple times
+            Print debug logs (to stderr)
 
     -X, --request <REQUEST>
-            [default: GET]
+            HTTP method [default: GET]
 ```
+
+- The response body (or the curl command with `--output curl`) is written to stdout. Logs and errors are written to stderr.
+- Exit status: `0` success, `1` error (profile, option, authorization, network), `22` HTTP status 400 or above (same as `curl --fail`).
 
 ## Profile
 

@@ -26,31 +26,31 @@ pub trait Output {
 pub struct Curl {}
 
 impl Output for Curl {
+    /// リクエストを、そのままシェルに貼り付けられる curl コマンドにする
+    /// （値は単一引用符で囲み、本文は --data-raw で渡す）
     fn output(req: &Request) -> String {
-        // Desc: 取れる情報を回して curl 文字列を作る
-        // -X METHOD
-        // -H 可視なヘッダのみ叩き込む
-        //    Sensitive になっているヘッダの場合のみ、オブジェクト生成時にいれたヘッダ情報を入力として入れる
-        //    基本的に Sensitive なヘッダはSkip（複数ある場合を考慮してないけど、複数入れたほうがいいか
-        // -d のボディ突っ込むのは今の所対応しない
-        let method = format!("-X {}", String::from(req.method().as_str()));
-
-        let headers = req.headers();
-        let mut header_vec = Vec::<String>::new();
-        for (k, v) in headers {
-            header_vec.push(format!(
-                "-H \"{}: {}\"",
-                String::from(k.as_str()),
-                String::from(v.to_str().unwrap())
-            ));
+        let mut parts = vec![
+            "curl".to_string(),
+            "-X".to_string(),
+            req.method().to_string(),
+        ];
+        for (name, value) in req.headers() {
+            let value = String::from_utf8_lossy(value.as_bytes());
+            parts.push("-H".to_string());
+            parts.push(shell_quote(&format!("{}: {}", name, value)));
         }
-        format!(
-            "curl {} {} {}",
-            method,
-            header_vec.join(" "),
-            String::from(req.url().as_str())
-        )
+        if let Some(body) = req.body().and_then(|b| b.as_bytes()) {
+            parts.push("--data-raw".to_string());
+            parts.push(shell_quote(&String::from_utf8_lossy(body)));
+        }
+        parts.push(shell_quote(req.url().as_str()));
+        parts.join(" ")
     }
+}
+
+// POSIX シェル向けに単一引用符で囲む（' は '\'' に置き換える）
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]
@@ -59,55 +59,51 @@ mod test {
     use reqwest::Client;
 
     #[test]
-    fn export_curl_test_without_authorization() {
+    fn headers_and_url_are_quoted() {
         let req = Client::new()
-            .request(reqwest::Method::GET, "https://example.com/test")
+            .request(reqwest::Method::GET, "https://example.com/test?a=1&b=2")
             .header("key_001", "value")
             .header("key_002", "value")
             .build()
             .unwrap();
-
-        let header_str = Curl::output(&req);
         assert_eq!(
-            "curl -X GET -H \"key_001: value\" -H \"key_002: value\" https://example.com/test",
-            header_str
+            Curl::output(&req),
+            "curl -X GET -H 'key_001: value' -H 'key_002: value' 'https://example.com/test?a=1&b=2'"
         );
     }
 
     #[test]
-    fn export_header_test_without_basic() {
-        // setup
+    fn sensitive_headers_are_included() {
         let req = Client::new()
-            .request(reqwest::Method::GET, "https://example.com/test")
-            .header("key_001", "value")
+            .get("https://example.com/test")
             .basic_auth("username", Some("password"))
             .build()
             .unwrap();
-
-        // exercise
-        let header_str = Curl::output(&req);
-
-        // verify
-        let auth_value = base64::encode("username:password".as_bytes());
-        assert_eq!(format!("curl -X GET -H \"key_001: value\" -H \"authorization: Basic {}\" https://example.com/test", auth_value), header_str);
+        let auth = base64::encode("username:password".as_bytes());
+        assert_eq!(
+            Curl::output(&req),
+            format!(
+                "curl -X GET -H 'authorization: Basic {}' 'https://example.com/test'",
+                auth
+            )
+        );
     }
 
     #[test]
-    fn export_post_method() {
-        // setup
+    fn body_is_passed_with_data_raw() {
         let req = Client::new()
-            .request(reqwest::Method::POST, "https://example.com/test")
-            .basic_auth("username", Some("password"))
+            .post("https://example.com/test")
+            .body(r#"{"name":"it's"}"#)
             .build()
             .unwrap();
-
-        // exercise
-        let curl = Curl::output(&req);
-
-        // verify
-        assert!(curl.contains("curl -X POST"));
+        assert_eq!(
+            Curl::output(&req),
+            r#"curl -X POST --data-raw '{"name":"it'\''s"}' 'https://example.com/test'"#
+        );
     }
 
-    // 検証できればしたい
-    // - Invalid な Header 取得時の unwrap で panic するテスト (Invalid な Header の作り方がわからない)
+    #[test]
+    fn quote_escapes_single_quote() {
+        assert_eq!(shell_quote("a'b"), r#"'a'\''b'"#);
+    }
 }

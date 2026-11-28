@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Write the response body to stdout and all logs/errors to stderr
+- Exit with status 22 when the HTTP status is 400 or above (1 for other errors)
+- `--output curl` now includes the request body (`--data-raw`) and quotes values for the shell
+- Remove remaining `unwrap()` calls outside tests (HTTP client creation, home directory lookup, logger setup, curl output)
 - Verify the `state` parameter in the authorization code callback (CSRF protection)
 - Report authorization errors (`error` / `error_description`) returned to the callback
 - Callback server answers 404 to unrelated paths (e.g. favicon) and keeps waiting; it no longer echoes the code to the browser

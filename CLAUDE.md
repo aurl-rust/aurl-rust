@@ -67,6 +67,7 @@ src/
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
 - OAuth2 token caching in `~/.aurl/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real home directory in tests)
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
+- Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 22 HTTP >= 400). Do not use `unwrap()`/`expect()` outside tests
 
 ## Runtime Configuration
 
@@ -125,6 +126,7 @@ Project settings live in `.claude/settings.json`:
 - **Stop hook** (`.claude/hooks/check-on-stop.sh`): when uncommitted Rust/Cargo changes exist, runs `cargo fmt --check` and `cargo clippy -- -D warnings` before finishing, and sends failures back to be fixed. Tests are not run by the hook; run `cargo test --verbose` yourself before committing.
 - **Project skills** (`.claude/skills/`):
   - `github-review-ops`: the review / auto-merge flow (Claude Review, A/B/C replies to review comments, guards against auto-merging into unprotected branches)
+  - `refactor-planner`: design review and staged refactoring (fix confirmed bugs with tests first, then structural changes; one step per PR; verify each step end-to-end with the built binary against a local mock server)
 
 ## GitHub Communication Language
 

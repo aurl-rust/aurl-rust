@@ -5,25 +5,30 @@ use reqwest::Method;
 #[derive(Parser, Debug)]
 #[clap(arg_required_else_help = true)]
 pub struct Opts {
+    /// Profile name in ~/.aurl/profiles
     #[clap(short, long, default_value = "default")]
     pub profile: String,
+    /// HTTP method
     #[clap(short = 'X', long, default_value = "GET")]
     pub request: Method,
     /// Request header "NAME: VALUE". Can be specified multiple times
     #[clap(short = 'H', long)]
     pub header: Vec<String>,
-    /// A level of verbosity, and can be used multiple times
+    /// Print debug logs (to stderr)
     #[clap(short, long)]
     pub verbose: bool,
     /// Custom auth header "NAME=VALUE" with a $token placeholder (overrides default_auth_header_template in the profile)
     #[clap(long)]
     pub auth_header_template: Option<String>,
-    /// Output Option (case insensitive). curl: Output curl command snippet. none: Call URL with Got AccessToken.
+    /// Output mode (case insensitive). curl: print a curl command instead of sending. none: send the request and print the response body
     #[clap(long, default_value = "none")]
     pub output: Type,
+    /// Timeout in seconds for the token request and the API request
     #[clap(long, default_value = "30")]
     pub timeout: u64,
+    /// Request URL
     pub url: String,
+    /// Request body
     #[clap(short = 'd', long)]
     pub data: Option<String>,
     /// Override the port of the redirect URL for authorization_code grant (used for both redirect_uri and the local callback server)

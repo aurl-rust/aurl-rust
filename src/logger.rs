@@ -1,37 +1,28 @@
 use log::LevelFilter;
-use log4rs::append::console::ConsoleAppender;
-use log4rs::config::{Appender, Config, Logger, Root};
+use log4rs::append::console::{ConsoleAppender, Target};
+use log4rs::config::{Appender, Config, Root};
 use log4rs::encode::pattern::PatternEncoder;
-use log4rs::Handle;
 
-pub fn init_logger(verbose: bool) -> Handle {
+/// ログはすべて標準エラー出力に出す（標準出力はレスポンス本文と curl スニペット専用）
+pub fn init_logger(verbose: bool) {
     let (level, pattern) = if verbose {
         (LevelFilter::Debug, "**** {m}{n}")
     } else {
         (LevelFilter::Info, "{m}{n}")
     };
-
-    let stdout = Box::new(
-        ConsoleAppender::builder()
-            .encoder(Box::new(PatternEncoder::new(pattern)))
-            .build(),
-    );
-    let requests = Box::new(
-        ConsoleAppender::builder()
-            .encoder(Box::new(PatternEncoder::new(pattern)))
-            .build(),
-    );
+    let stderr = ConsoleAppender::builder()
+        .target(Target::Stderr)
+        .encoder(Box::new(PatternEncoder::new(pattern)))
+        .build();
     let config = Config::builder()
-        .appender(Appender::builder().build("stdout", stdout))
-        .appender(Appender::builder().build("requests", requests))
-        .logger(
-            Logger::builder()
-                .appender("requests")
-                .additive(false)
-                .build("requests", level),
-        )
-        .build(Root::builder().appender("stdout").build(level))
-        .unwrap();
-
-    log4rs::init_config(config).unwrap()
+        .appender(Appender::builder().build("stderr", Box::new(stderr)))
+        .build(Root::builder().appender("stderr").build(level));
+    match config {
+        Ok(config) => {
+            if let Err(e) = log4rs::init_config(config) {
+                eprintln!("can not initialize logger: {}", e);
+            }
+        }
+        Err(e) => eprintln!("can not configure logger: {}", e),
+    }
 }

@@ -4,7 +4,7 @@ This file provides guidance for Claude Code when working on the aurl-rust reposi
 
 ## Project Overview
 
-**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly.
+**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery).
 
 ## Build and Test Commands
 
@@ -48,27 +48,34 @@ Use Kani for pure logic over integers/enums (time, counters, state decisions). K
 
 ### Property tests (proptest)
 
-`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirects are never followed to another origin (`request/cors.rs`, `should_follow`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), and `-H` beats profile defaults regardless of header-name case (`settings.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
+`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirects are never followed to another origin (`request/cors.rs`, `should_follow`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), `-H` beats profile defaults regardless of header-name case (`settings.rs`), discovery URL candidates never panic and stay on the issuer's origin (`discovery.rs`), and profile names never escape the profiles directory (`profile.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
 
 ## Architecture
 
 ```
 src/
 ├── main.rs           # Entry point; initializes logger and calls CLI execution
-├── cli.rs            # Main CLI logic; loads profiles, creates HTTP client, runs dispatcher
-├── options.rs        # Parses command-line arguments via clap (Opts)
-├── settings.rs       # Resolves Opts + profile into Settings (the single place that maps options to behavior)
-├── profile.rs        # Reads the selected profile from ~/.aurl/profiles (INI); other profiles are not validated
+├── cli.rs            # Main CLI logic; `execute` dispatches to a request (loads the profile, resolves endpoints, runs the dispatcher) or to `aurl init`
+├── options.rs        # Parses command-line arguments via clap (`Opts` for requests, `InitOpts` for `aurl init`, `Command` picks one by argv[1])
+├── settings.rs       # Resolves Opts + profile into Settings, and InitOpts into InitSettings (the single place that maps options to behavior)
+├── paths.rs          # Where files live: config (profiles) and state (tokens, metadata cache). XDG, `AURL_CONFIG_DIR` / `AURL_STATE_DIR`; pure and injectable
+├── fsutil.rs         # `write_private_atomic`: temp file + rename, mode 0600
+├── profile.rs        # `ProfileStore`: one TOML file per profile; typed reads (`ProfileData`) and key-level updates that keep comments (`toml_edit`)
+├── secret.rs         # `SecretRef` (literal or `{ env = "NAME" }`) and the redacting `Secret`; resolved only when a token is requested
+├── discovery.rs      # RFC 8414 / OIDC metadata: candidate URLs, fetch, validation. Standalone (no oauth2/profile dependency) so MCP authorization checks can reuse it
+├── auth_server_store.rs  # Metadata cache in the state dir, keyed by sha256 of the auth server URL
+├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery and the writes
 ├── oauth2/
 │   ├── mod.rs            # AccessTokenError and re-exports
-│   ├── config.rs         # OAuth2Config + Grant enum; required fields per grant are validated when the profile is loaded
-│   ├── grant.rs          # Token requests per grant; authorization code flow (PKCE + state verification)
+│   ├── config.rs         # OAuth2Config + Grant enum + Endpoints; built from ProfileData and discovered endpoints; required fields per grant are validated here
+│   ├── grant.rs          # Token requests per grant (resolves secrets first); authorization code flow (PKCE + state verification)
 │   ├── pkce.rs           # PKCE verifier/challenge (S256) and random state
 │   └── token.rs          # AccessToken and TokenCache (cache dir is injectable; tests use a temp dir)
 ├── authserver.rs     # Local callback server; parses code/state/error from the redirect, 404 for other paths
 ├── logger.rs         # Configures log4rs with debug/info verbosity levels
 ├── version.rs        # Version info
 ├── output.rs         # Generates curl command snippets
+├── test_support.rs   # (tests only) local mock HTTP server and a proxy-free client
 └── request/
     ├── mod.rs
     ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending (takes Settings)
@@ -85,28 +92,32 @@ src/
 
 **Key design patterns:**
 - Tokio async runtime for all I/O
-- `Opts` (clap) is used only by `main.rs`, `cli.rs` and `settings.rs`. `Settings::resolve` converts it once, applying precedence CLI > profile > built-in default. When adding an option, add it to `Settings`, map it in `resolve` (and the table at the top of `settings.rs`), and pass only the needed value to the component that uses it
+- `Opts` / `InitOpts` (clap) are used only by `main.rs`, `options.rs`, `cli.rs` and `settings.rs`. `Settings::resolve` (and `InitSettings::resolve`) converts them once, applying precedence CLI > profile > built-in default. When adding an option, add it to `Settings` / `InitSettings`, map it in `resolve` (and the table at the top of `settings.rs`), and pass only the needed value to the component that uses it
+- Files: profiles are `<config dir>/profiles/<name>.toml` (one file per profile, so an update can not touch another profile); tokens and the auth-server metadata cache are in the state dir. Never hard-code a path: take it from `ConfigPaths`, and use `AURL_CONFIG_DIR` / `AURL_STATE_DIR` (or a temp dir) in tests and manual checks. The old `~/.aurl/` layout is gone and is not read or migrated
+- A profile stores `auth_server` (the issuer) instead of endpoints; endpoints come from the cached metadata (fetched on a cache miss). Explicit `auth_server_*_endpoint` keys win. `aurl init` re-run on an existing profile changes only the keys you pass (`ProfileStore::update` keeps comments and untouched keys)
+- Secrets (`client_secret`, `password`) are `SecretRef`s resolved just before a token request, never at profile load, so a valid cached token needs no secret. Resolved values use `Secret`, whose `Debug` is redacted. New sources (external commands, keychain) are added as new `SecretRef` variants with the same table syntax (#105)
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
-- OAuth2 token caching in `~/.aurl/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real home directory in tests)
+- OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests)
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 - Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 22 HTTP >= 400). Do not use `unwrap()`/`expect()` outside tests
 
 ## Runtime Configuration
 
-OAuth2 profiles are stored in `~/.aurl/profiles` (INI format):
+Each profile is one TOML file, `~/.config/aurl/profiles/<name>.toml` (`$XDG_CONFIG_HOME/aurl/profiles/` or `AURL_CONFIG_DIR/profiles/` when set). Create it with `aurl init --auth-server <URL> --client-id <ID> -p <name>`, or write it by hand:
 
-```ini
-[my-profile]
-default_content_type = application/json
-grant_type = authorization_code
-client_id = YOUR_CLIENT_ID
-client_secret = YOUR_CLIENT_SECRET
-auth_server_token_endpoint = https://example.auth0.com/oauth/token
-auth_server_auth_endpoint = https://example.auth0.com/authorize
-scopes = openid profile
-redirect = http://localhost:8080/callback
+```toml
+default_content_type = "application/json"
+grant_type = "authorization_code"
+auth_server = "https://example.auth0.com"     # endpoints are taken from its metadata
+client_id = "YOUR_CLIENT_ID"
+client_secret = { env = "AUTH0_CLIENT_SECRET" }   # or a plain string; a table is a reference
+scopes = "openid profile"
+redirect = "http://localhost:8080/callback"
+# Optional: explicit endpoints win over the metadata (use them for servers without discovery)
+# auth_server_token_endpoint = "https://example.auth0.com/oauth/token"
+# auth_server_auth_endpoint = "https://example.auth0.com/authorize"
 # Optional: custom auth header instead of default "Authorization: Bearer <token>"
-default_auth_header_template = x-custom-auth=$token
+# default_auth_header_template = "x-custom-auth=$token"
 ```
 
 Supported `grant_type` values: `authorization_code` (or `auth`), `password`, `client_credentials` (or `client`).
@@ -146,7 +157,7 @@ Dependabot (`.github/dependabot.yml`) opens weekly PRs for Cargo dependencies, G
 
 Project settings live in `.claude/settings.json`:
 
-- **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.aurl/` is denied because it holds client secrets and cached access tokens — never read, print, or commit its contents.
+- **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.config/aurl/` and `~/.local/state/aurl/` is denied because they hold client secrets and cached access tokens — never read, print, or commit their contents.
 - **PostToolUse hook** (`.claude/hooks/fmt-rs.sh`): runs `cargo fmt` after any `.rs` file is edited.
 - **Stop hook** (`.claude/hooks/check-on-stop.sh`): when uncommitted Rust/Cargo changes exist, runs `cargo fmt --check` and `cargo clippy -- -D warnings` before finishing, and sends failures back to be fixed. Tests are not run by the hook; run `cargo test --verbose` yourself before committing.
 - **Plugins**: pstack is enabled via `extraKnownMarketplaces` / `enabledPlugins` (see [pstack](#pstack-project-plugin)).

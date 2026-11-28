@@ -39,14 +39,12 @@ impl AccessToken {
 
 #[derive(Debug)]
 pub enum CacheError {
-    NoHomeDir,
     Io(String),
 }
 
 impl Display for CacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CacheError::NoHomeDir => write!(f, "can not find home directory"),
             CacheError::Io(s) => write!(f, "{}", s),
         }
     }
@@ -60,14 +58,6 @@ pub struct TokenCache {
 impl TokenCache {
     pub fn new(dir: PathBuf) -> TokenCache {
         TokenCache { dir }
-    }
-
-    /// 既定の保存先 `~/.aurl/token`
-    pub fn user_default() -> Result<TokenCache, CacheError> {
-        let mut dir = dirs::home_dir().ok_or(CacheError::NoHomeDir)?;
-        dir.push(".aurl");
-        dir.push("token");
-        Ok(TokenCache::new(dir))
     }
 
     fn file(&self, profile: &str) -> PathBuf {
@@ -132,7 +122,7 @@ fn now() -> u64 {
 mod test {
     use super::*;
 
-    // テストごとに一時ディレクトリを使い、本物の ~/.aurl には書き込まない
+    // テストごとに一時ディレクトリを使い、本物の設定・状態ディレクトリには書き込まない
     fn temp_cache(name: &str) -> TokenCache {
         let mut dir = std::env::temp_dir();
         dir.push(format!("aurl-test-{}-{}", std::process::id(), name));

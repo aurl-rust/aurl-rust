@@ -11,16 +11,19 @@ mod token;
 
 use std::fmt::Display;
 
+use crate::secret::SecretError;
+
 #[cfg(test)]
 pub use config::Grant;
-pub use config::OAuth2Config;
-pub use token::{CacheError, TokenCache};
+pub use config::{Endpoints, OAuth2Config};
+pub use token::TokenCache;
 
 #[derive(Debug)]
 pub enum AccessTokenError {
     InvalidConfig(String),
     HttpError(reqwest::Error),
     AuthorizationFailed(String),
+    Secret(SecretError),
 }
 
 impl Display for AccessTokenError {
@@ -29,7 +32,14 @@ impl Display for AccessTokenError {
             AccessTokenError::InvalidConfig(s) => write!(f, "Invalid Config: {}", s),
             AccessTokenError::HttpError(e) => write!(f, "{}", crate::request::with_causes(e)),
             AccessTokenError::AuthorizationFailed(s) => write!(f, "Authorization failed: {}", s),
+            AccessTokenError::Secret(e) => write!(f, "Can not read the secret: {}", e),
         }
+    }
+}
+
+impl From<SecretError> for AccessTokenError {
+    fn from(e: SecretError) -> Self {
+        AccessTokenError::Secret(e)
     }
 }
 

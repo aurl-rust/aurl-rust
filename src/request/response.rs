@@ -4,6 +4,21 @@ use reqwest::Response as ReqwestResult;
 
 use crate::redact::{ByteCount, RedactedHeaders, redact_url};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TokenSource {
+    Cache,
+    Issued,
+}
+
+impl TokenSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TokenSource::Cache => "cache",
+            TokenSource::Issued => "issued",
+        }
+    }
+}
+
 pub fn describe(res: &ReqwestResult) -> String {
     format!(
         "Response {{ url: {}, status: {}, headers: {:?} }}",
@@ -14,25 +29,30 @@ pub fn describe(res: &ReqwestResult) -> String {
 }
 
 pub enum Response {
-    Dispatched(ReqwestResult),
-    SnippetGenerated(String),
+    Dispatched {
+        response: ReqwestResult,
+        token: TokenSource,
+    },
+    SnippetGenerated {
+        snippet: String,
+        token: TokenSource,
+    },
 }
 
 impl Debug for Response {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Response::Dispatched(res) => f.write_str(&describe(res)),
-            Response::SnippetGenerated(snippet) => f
-                .debug_tuple("SnippetGenerated")
-                .field(&ByteCount(snippet.len()))
+            Response::Dispatched { response, token } => f
+                .debug_struct("Dispatched")
+                .field("response", &format_args!("{}", describe(response)))
+                .field("token", token)
+                .finish(),
+            Response::SnippetGenerated { snippet, token } => f
+                .debug_struct("SnippetGenerated")
+                .field("snippet", &ByteCount(snippet.len()))
+                .field("token", token)
                 .finish(),
         }
-    }
-}
-
-impl From<ReqwestResult> for Response {
-    fn from(r: ReqwestResult) -> Self {
-        Response::Dispatched(r)
     }
 }
 
@@ -42,7 +62,10 @@ mod test {
 
     #[test]
     fn debug_does_not_show_the_snippet() {
-        let snippet = Response::SnippetGenerated("curl -H 'authorization: hidden'".to_string());
+        let snippet = Response::SnippetGenerated {
+            snippet: "curl -H 'authorization: hidden'".to_string(),
+            token: TokenSource::Issued,
+        };
         assert!(!format!("{:?}", snippet).contains("hidden"));
     }
 }

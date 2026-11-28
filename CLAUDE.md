@@ -40,7 +40,8 @@ Proof harnesses live in `#[cfg(kani)] mod verification` next to the code they ch
 | Harness | Property |
 |---|---|
 | `oauth2::token::verification::expires_at_is_total_and_not_before_now` | TTL computation never panics/overflows and is never before `now` |
-| `oauth2::token::verification::fresh_token_is_valid` | a token saved with `expires_in > 0` is valid immediately |
+| `oauth2::token::verification::fresh_token_is_valid` | a token saved with `expires_in` above the 30 s leeway is valid immediately |
+| `oauth2::token::verification::short_lived_token_is_never_reused` | a token saved with `expires_in` of 30 s or less is invalid immediately |
 | `oauth2::token::verification::validity_is_monotonic` | once expired, a token never becomes valid again; no TTL means invalid |
 | `request::dispatcher::verification::retry_loop_is_bounded` | whatever statuses the server returns, at most 2 sends, and the first 401 is always retried |
 
@@ -48,7 +49,7 @@ Use Kani for pure logic over integers/enums (time, counters, state decisions). K
 
 ### Property tests (proptest)
 
-`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirects are never followed to another origin (`request/cors.rs`, `should_follow`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), `-H` beats profile defaults regardless of header-name case (`settings.rs`), discovery URL candidates never panic and stay on the issuer's origin (`discovery.rs`), profile names never escape the profiles directory (`profile.rs`), and redacted URLs keep no userinfo, query value or fragment (`redact.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
+`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirects are never followed to another origin (`request/cors.rs`, `should_follow`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), `-H` beats profile defaults regardless of header-name case (`settings.rs`), discovery URL candidates never panic and stay on the issuer's origin (`discovery.rs`), profile names never escape the profiles directory (`profile.rs`), redacted URLs keep no userinfo, query value or fragment (`redact.rs`), and `expires_in` is read the same from a number or its string while other values are errors (`oauth2/token.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
 
 ## Architecture
 
@@ -78,7 +79,7 @@ src/
 ├── logger.rs         # Configures log4rs with debug/info verbosity levels
 ├── version.rs        # Version info
 ├── output.rs         # Generates curl command snippets
-├── report.rs         # `--json` output: `Format`, and the JSON for a response, a curl snippet and an error (`error.code`, `next`)
+├── report.rs         # `--json` output: `Format`, and the JSON for a response, a curl snippet (both with `token`: `cache` or `issued`) and an error (`error.code`, `next`)
 ├── test_support.rs   # (tests only) local mock HTTP server that records requests, a proxy-free client, and `TempDir` (removed on drop)
 └── request/
     ├── mod.rs
@@ -103,7 +104,7 @@ src/
 - A profile stores `auth_server` (the issuer) instead of endpoints; endpoints come from the cached metadata (fetched on a cache miss, re-validated on every load, no expiry). A connect failure or a 404 from a token endpoint that came from the cache refetches the metadata and retries once (`cli::send_refreshing_stale_endpoint`); no retry for `authorization_code` (it would repeat the browser sign-in) or when the endpoint did not change. Timeouts, 401 and other errors never refresh it, and a failed refresh returns the original token endpoint error. Explicit `auth_server_*_endpoint` keys win. `aurl init` re-run on an existing profile changes only the keys you pass (`ProfileStore::update` keeps comments and untouched keys)
 - Secrets (`client_secret`, `password`) are `SecretRef`s resolved just before a token request, never at profile load, so a valid cached token needs no secret. Resolved values use `Secret`, whose `Debug` is redacted. New sources (external commands, keychain) are added as new `SecretRef` variants with the same table syntax (#105)
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
-- OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). The file also holds a fingerprint of the resolved configuration (`OAuth2Config::fingerprint`: grant, username for the password grant, token endpoint, client_id, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
+- OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). A cached token is reused until `EXPIRY_LEEWAY_SECS` before its expiry; a token without `expires_in` is not cached. The file also holds a fingerprint of the resolved configuration (`OAuth2Config::fingerprint`: grant, username for the password grant, token endpoint, client_id, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 - Logs and errors never carry secrets: a type that can hold one has a redacting `Debug` (built from `redact.rs`), a response is logged with `request::response::describe`, and a `reqwest::Error` is stored only as `HttpError`. When you add a log or an error path that touches headers, bodies or URLs, add a case to `tests/log_redaction.rs`. The curl snippet and the authorization URL contain such values by design
 - Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 3 sign-in needed but `--non-interactive`, 22 HTTP >= 400). With `--json`, stdout holds one JSON object for the result or the error (`report.rs`). Do not use `unwrap()`/`expect()` outside tests

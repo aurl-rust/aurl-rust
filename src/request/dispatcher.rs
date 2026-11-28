@@ -5,7 +5,7 @@ use crate::oauth2::{AccessTokenError, OAuth2Config, TokenCache};
 use crate::output::{Curl, Output, Type};
 use crate::request::error::RequestError;
 use crate::request::modifier::{RequestModifier, auth_header, body, headers, timeout};
-use crate::request::response::{Response, describe};
+use crate::request::response::{Response, TokenSource, describe};
 use crate::settings::Settings;
 
 pub struct Dispatcher {
@@ -23,15 +23,18 @@ impl Dispatcher {
         let fingerprint = oauth2.fingerprint();
         let mut attempts = 0u8;
         loop {
-            let mut token = match self.cache.load(&settings.profile, &fingerprint) {
-                Some(t) => t,
+            let (mut token, source) = match self.cache.load(&settings.profile, &fingerprint) {
+                Some(t) => (t, TokenSource::Cache),
                 None if !settings.auth.interactive && oauth2.signs_in_with_browser() => {
                     return Err(RequestError::OAuth(AccessTokenError::InteractionRequired));
                 }
-                None => oauth2
-                    .get_access_token(&self.client, spec.timeout, settings.auth.callback_port)
-                    .await
-                    .map_err(RequestError::OAuth)?,
+                None => {
+                    let issued = oauth2
+                        .get_access_token(&self.client, spec.timeout, settings.auth.callback_port)
+                        .await
+                        .map_err(RequestError::OAuth)?;
+                    (issued, TokenSource::Issued)
+                }
             };
             debug!("Get Token: {}", token);
 
@@ -48,7 +51,10 @@ impl Dispatcher {
 
             match &settings.output {
                 Type::Curl => {
-                    return Ok(Response::SnippetGenerated(Curl::output(&req.build()?)));
+                    return Ok(Response::SnippetGenerated {
+                        snippet: Curl::output(&req.build()?),
+                        token: source,
+                    });
                 }
                 Type::None => {
                     let res = req.send().await?;
@@ -58,7 +64,10 @@ impl Dispatcher {
                         self.cache.remove(&settings.profile);
                         continue;
                     }
-                    return Ok(Response::Dispatched(res));
+                    return Ok(Response::Dispatched {
+                        response: res,
+                        token: source,
+                    });
                 }
             }
         }
@@ -79,6 +88,7 @@ mod test {
     use crate::secret::SecretRef;
     use crate::test_support::{TempDir, bind, client, serve};
     use clap::Parser;
+    use std::time::SystemTime;
 
     const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
 
@@ -135,6 +145,127 @@ mod test {
         assert_eq!(token_requests(), 2);
         send("client-b").await;
         assert_eq!(token_requests(), 2);
+    }
+
+    async fn send_twice(name: &str, token_response: &str) -> (Vec<String>, bool) {
+        let (listener, base) = bind();
+        let received = serve(
+            listener,
+            vec![
+                ("/token".into(), 200, token_response.into()),
+                ("/api".into(), 200, "{}".into()),
+            ],
+        );
+        let dir = TempDir::new(name);
+        let dispatcher = Dispatcher {
+            client: client(),
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+        let config = config(&format!("{}/token", base), "client-a");
+        for _ in 0..2 {
+            let opts =
+                Opts::try_parse_from(["aurl", "-p", "dev", &format!("{}/api", base)]).unwrap();
+            let settings = Settings::resolve(opts, &config).unwrap();
+            dispatcher.send(&settings, &config).await.unwrap();
+        }
+        let requests = received.lock().unwrap().clone();
+        (requests, dir.path().join("dev.json").exists())
+    }
+
+    fn request_lines(requests: &[String]) -> Vec<&str> {
+        requests.iter().filter_map(|r| r.lines().next()).collect()
+    }
+
+    const FETCH_EVERY_TIME: [&str; 4] = [
+        "POST /token HTTP/1.1",
+        "GET /api HTTP/1.1",
+        "POST /token HTTP/1.1",
+        "GET /api HTTP/1.1",
+    ];
+
+    #[tokio::test]
+    async fn a_token_without_expires_in_is_used_but_never_cached() {
+        let (requests, cached) = send_twice(
+            "dispatcher-no-expiry",
+            r#"{"access_token":"tok","token_type":"bearer"}"#,
+        )
+        .await;
+        assert_eq!(request_lines(&requests), FETCH_EVERY_TIME);
+        assert!(requests[1].contains("authorization: Bearer tok"));
+        assert!(!cached);
+    }
+
+    #[tokio::test]
+    async fn a_token_with_a_numeric_string_expires_in_is_cached() {
+        let (requests, cached) = send_twice(
+            "dispatcher-string-expiry",
+            r#"{"access_token":"tok","token_type":"bearer","expires_in":"3600"}"#,
+        )
+        .await;
+        assert_eq!(
+            request_lines(&requests),
+            [
+                "POST /token HTTP/1.1",
+                "GET /api HTTP/1.1",
+                "GET /api HTTP/1.1"
+            ]
+        );
+        assert!(cached);
+    }
+
+    #[tokio::test]
+    async fn a_short_lived_token_is_used_once_without_requesting_it_again_first() {
+        let (requests, _) = send_twice(
+            "dispatcher-short-lived",
+            r#"{"access_token":"tok","token_type":"bearer","expires_in":30}"#,
+        )
+        .await;
+        assert_eq!(request_lines(&requests), FETCH_EVERY_TIME);
+        assert!(requests[1].contains("authorization: Bearer tok"));
+    }
+
+    #[tokio::test]
+    async fn a_cached_token_about_to_expire_is_replaced_before_the_request() {
+        let (listener, base) = bind();
+        let received = serve(
+            listener,
+            vec![
+                ("/token".into(), 200, TOKEN.into()),
+                ("/api".into(), 200, "{}".into()),
+            ],
+        );
+        let dir = TempDir::new("dispatcher-leeway");
+        let config = config(&format!("{}/token", base), "client-a");
+        let expires_soon = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 20;
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(
+            dir.path().join("dev.json"),
+            format!(
+                r#"{{"fingerprint":"{}","access_token":"old","token_type":"bearer","expires_in":3600,"ttl":{}}}"#,
+                config.fingerprint(),
+                expires_soon
+            ),
+        )
+        .unwrap();
+        let dispatcher = Dispatcher {
+            client: client(),
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+        let opts = Opts::try_parse_from(["aurl", "-p", "dev", &format!("{}/api", base)]).unwrap();
+        let settings = Settings::resolve(opts, &config).unwrap();
+
+        dispatcher.send(&settings, &config).await.unwrap();
+
+        let requests = received.lock().unwrap();
+        assert_eq!(
+            request_lines(&requests),
+            ["POST /token HTTP/1.1", "GET /api HTTP/1.1"]
+        );
+        assert!(requests[1].contains("authorization: Bearer tok"));
     }
 
     #[test]
@@ -329,7 +460,83 @@ mod non_interactive {
 
         let sent = send(&dispatcher, &base, &config, &["--non-interactive"]).await;
 
-        assert!(matches!(sent, Ok(Response::Dispatched(_))), "{:?}", sent);
+        assert!(
+            matches!(sent, Ok(Response::Dispatched { .. })),
+            "{:?}",
+            sent
+        );
+    }
+}
+
+#[cfg(test)]
+mod token_source {
+    use super::*;
+    use crate::oauth2::Grant;
+    use crate::options::Opts;
+    use crate::request::response::TokenSource;
+    use crate::secret::SecretRef;
+    use crate::test_support::{TempDir, bind, client, serve};
+    use clap::Parser;
+
+    const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
+
+    fn config(base: &str) -> OAuth2Config {
+        OAuth2Config {
+            grant: Grant::ClientCredentials,
+            token_endpoint: format!("{}/token", base),
+            client_id: "abc".to_string(),
+            client_secret: Some(SecretRef::Literal("s3cret".to_string())),
+            scopes: "read".to_string(),
+            default_content_type: None,
+            default_user_agent: None,
+            default_auth_header_template: None,
+        }
+    }
+
+    async fn token_used(
+        dispatcher: &Dispatcher,
+        base: &str,
+        config: &OAuth2Config,
+        path: &str,
+        flags: &[&str],
+    ) -> TokenSource {
+        let url = format!("{}{}", base, path);
+        let mut argv = vec!["aurl", "-p", "dev"];
+        argv.extend_from_slice(flags);
+        argv.push(&url);
+        let settings = Settings::resolve(Opts::try_parse_from(argv).unwrap(), config).unwrap();
+        match dispatcher.send(&settings, config).await.unwrap() {
+            Response::Dispatched { token, .. } | Response::SnippetGenerated { token, .. } => token,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_response_says_whether_the_token_came_from_the_cache() {
+        let (listener, base) = bind();
+        serve(
+            listener,
+            vec![
+                ("/token".into(), 200, TOKEN.into()),
+                ("/ok".into(), 200, "{}".into()),
+                ("/unauthorized".into(), 401, "{}".into()),
+            ],
+        );
+        let dir = TempDir::new("token-source");
+        let dispatcher = Dispatcher {
+            client: client(),
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+        let config = config(&base);
+
+        let first = token_used(&dispatcher, &base, &config, "/ok", &[]).await;
+        let second = token_used(&dispatcher, &base, &config, "/ok", &[]).await;
+        let snippet = token_used(&dispatcher, &base, &config, "/ok", &["--output", "curl"]).await;
+        let after_a_401 = token_used(&dispatcher, &base, &config, "/unauthorized", &[]).await;
+
+        assert_eq!(first, TokenSource::Issued);
+        assert_eq!(second, TokenSource::Cache);
+        assert_eq!(snippet, TokenSource::Cache);
+        assert_eq!(after_a_401, TokenSource::Issued);
     }
 }
 

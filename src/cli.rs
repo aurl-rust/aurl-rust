@@ -258,7 +258,10 @@ async fn run_request(opts: Opts, paths: &ConfigPaths, client: Client) -> Result<
         .await
         .map_err(AppError::RequestError)?;
     match sent {
-        Response::Dispatched(res) => {
+        Response::Dispatched {
+            response: res,
+            token,
+        } => {
             let status = res.status();
             debug!("status: {}", status);
             let headers = res.headers().clone();
@@ -268,17 +271,17 @@ async fn run_request(opts: Opts, paths: &ConfigPaths, client: Client) -> Result<
                 .map_err(|e| AppError::RequestError(e.into()))?;
             let body = match settings.format {
                 Format::Plain => body,
-                Format::Json => report::response(status, &headers, &body, started.elapsed()),
+                Format::Json => report::response(status, &headers, &body, started.elapsed(), token),
             };
             Ok(Outcome {
                 body,
                 status: Some(status),
             })
         }
-        Response::SnippetGenerated(snippet) => Ok(Outcome {
+        Response::SnippetGenerated { snippet, token } => Ok(Outcome {
             body: match settings.format {
                 Format::Plain => snippet,
-                Format::Json => report::snippet(&snippet),
+                Format::Json => report::snippet(&snippet, token),
             },
             status: None,
         }),

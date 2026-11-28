@@ -34,15 +34,28 @@ PR 作成
    - Require a pull request before merging（承認数は 0 でよい）
    - **Require conversation resolution before merging**
    - **Copilot による自動レビュー依頼**（"Automatically request Copilot code review"）をオン
-     - 「新しい push もレビューする」はまずオフを推奨（Claude の修正 push → 再レビュー → 再修正…の往復を防ぐ）
+     - **Review new pushes はオフ**にする。オンにすると Claude の修正 push のたびに再レビューされ、
+       Copilot は解決済みの指摘を繰り返すことがある（公式ドキュメントに記載）ため、対応の往復が止まらなくなる
+     - Review draft pull requests は任意
    - Require status checks to pass（必須にするチェック）:
      - `build (x86_64-apple-darwin)` / `build (aarch64-apple-darwin)` / `build (x86_64-pc-windows-gnu)`
      - `review-threads`
 4. **ラベル**: `needs-human` と `dependencies` を作成しておく
-5. **GitHub Copilot**（コードレビューが使えるプラン）と **Claude GitHub App** が有効であること
+5. **GitHub Copilot コードレビュー**を Organization（aurl-rust）で使えるようにする
+   - Organization の Copilot ポリシーでコードレビューを有効にする
+   - **Dependabot など Bot が作った PR のレビュー費用は Organization に直接請求される**ため、
+     Organization で AI クレジットの従量課金（AI credits paid usage）を有効にしておく。無効だと Dependabot の PR がレビューされない
+   - 費用の目安（1 レビューあたり、公式の平均値）: Lite 約 $0.25 / Balanced 約 $1.50（既定）/ Max 約 $10。
+     Settings → Copilot → Code review の "Review effort level" で選べる。この規模のリポジトリなら Lite か Balanced で十分
+6. **Claude GitHub App** がこのリポジトリにインストールされていること
 
 ルールセットがないと、`gh pr merge --auto` はチェックを待たずにマージしたり、失敗したりします。必ず 3 を先に設定してください。
 
+## 補足
+- Copilot のレビューは既定で「コメント」のみで、承認数には数えられません（設定で承認させることもできますが、このフローでは不要です）。
+- Copilot は自分のコメントへの返信を読みません。Claude の返信は人が経緯を追うための記録です。
+- Copilot に手動で再レビューさせたいときは `gh pr edit <番号> --add-reviewer @copilot`。
+
 ## 運用開始後に確認すること
-- Dependabot の PR に Copilot のレビューが付くか。付かない場合は Review Threads が失敗したままになり、マージされません（安全側に止まります）。
-- Copilot のレビューで Review Address が起動するか。起動しない場合は、ワークフローの `if:` と `allowed_bots` の Copilot のログイン名を実際の表記に合わせます。
+- Copilot のレビューで Review Address が起動するか。起動しない場合は、ワークフローの `if:` と `allowed_bots` の Copilot のログイン名を実際の表記に合わせます（ログイン名は公式ドキュメントで確認できませんでした）。
+- Dependabot の PR にレビューが付かない場合は、5 の従量課金の設定を確認します。付かない間は Review Threads が失敗したままで、マージはされません。

@@ -7,6 +7,7 @@ mod auth_server_store;
 mod authserver;
 mod cli;
 mod discovery;
+mod error_chain;
 mod fsutil;
 mod init;
 mod logger;

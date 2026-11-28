@@ -111,11 +111,11 @@ fn now() -> u64 {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::test_support::TempDir;
 
-    fn temp_cache(name: &str) -> TokenCache {
-        let mut dir = std::env::temp_dir();
-        dir.push(format!("aurl-test-{}-{}", std::process::id(), name));
-        TokenCache::new(dir)
+    fn temp_cache(name: &str) -> (TokenCache, TempDir) {
+        let dir = TempDir::new(&format!("token-{}", name));
+        (TokenCache::new(dir.path().to_path_buf()), dir)
     }
 
     fn token(expires_in: u64) -> AccessToken {
@@ -145,7 +145,7 @@ mod test {
     #[test]
     fn saved_tokens_are_readable_only_by_the_owner() {
         use std::os::unix::fs::PermissionsExt;
-        let cache = temp_cache("private");
+        let (cache, _dir) = temp_cache("private");
         let mut t = token(3600);
         cache.save("p", &mut t).unwrap();
         let mode = fs::metadata(cache.file("p")).unwrap().permissions().mode();
@@ -164,7 +164,7 @@ mod test {
 
     #[test]
     fn save_then_load_valid_token() {
-        let cache = temp_cache("valid");
+        let (cache, _dir) = temp_cache("valid");
         let mut t = token(3600);
         cache.save("p", &mut t).unwrap();
         assert!(t.ttl.is_some());
@@ -175,7 +175,7 @@ mod test {
 
     #[test]
     fn expired_token_is_not_loaded() {
-        let cache = temp_cache("expired");
+        let (cache, _dir) = temp_cache("expired");
         let mut t = token(3600);
         t.ttl = Some(now() - 1);
         cache.save("p", &mut t).unwrap();
@@ -185,7 +185,7 @@ mod test {
 
     #[test]
     fn missing_or_broken_cache_is_none() {
-        let cache = temp_cache("broken");
+        let (cache, _dir) = temp_cache("broken");
         assert!(cache.load("nothing").is_none());
         fs::create_dir_all(&cache.dir).unwrap();
         fs::write(cache.file("broken"), "not json").unwrap();
@@ -196,7 +196,7 @@ mod test {
     #[test]
     fn huge_expires_in_does_not_overflow() {
         assert_eq!(expires_at(10, u64::MAX), u64::MAX);
-        let cache = temp_cache("huge");
+        let (cache, _dir) = temp_cache("huge");
         let mut t = token(u64::MAX);
         cache.save("p", &mut t).unwrap();
         assert!(cache.load("p").is_some());

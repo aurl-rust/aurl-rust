@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use log::warn;
 use toml_edit::{DocumentMut, InlineTable, Item, Value};
 
-use crate::fsutil::write_private_atomic;
+use crate::fsutil::{CreateError, create_private_new, write_private_atomic};
 use crate::secret::SecretRef;
 
 #[derive(Debug, PartialEq)]
@@ -289,13 +289,13 @@ impl ProfileStore {
 
     pub fn create(&self, name: &str, header: &str, changes: &[Change]) -> Result<(), ProfileError> {
         let file = self.file(name)?;
-        if file.exists() {
-            return Err(ProfileError::Exists(name.to_string()));
-        }
         let mut doc = DocumentMut::new();
         apply(&mut doc, changes);
         let comment: String = header.lines().map(|l| format!("# {}\n", l)).collect();
-        write_private_atomic(&file, &format!("{}{}", comment, doc)).map_err(ProfileError::Io)
+        create_private_new(&file, &format!("{}{}", comment, doc)).map_err(|e| match e {
+            CreateError::Exists => ProfileError::Exists(name.to_string()),
+            CreateError::Io(message) => ProfileError::Io(message),
+        })
     }
 
     pub fn update(&self, name: &str, changes: &[Change]) -> Result<(), ProfileError> {
@@ -318,33 +318,26 @@ impl ProfileStore {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::test_support::TempDir;
     use proptest::prelude::*;
     use std::path::Path;
 
     struct TempStore {
-        dir: PathBuf,
+        dir: TempDir,
         store: ProfileStore,
     }
 
     impl TempStore {
         fn new(name: &str) -> TempStore {
-            let mut dir = std::env::temp_dir();
-            dir.push(format!("aurl-profile-test-{}-{}", std::process::id(), name));
-            let _ = fs::remove_dir_all(&dir);
+            let dir = TempDir::new(name);
             TempStore {
-                store: ProfileStore::new(dir.join("profiles")),
+                store: ProfileStore::new(dir.path().join("profiles")),
                 dir,
             }
         }
 
         fn path(&self, file: &str) -> PathBuf {
-            self.dir.join("profiles").join(file)
-        }
-    }
-
-    impl Drop for TempStore {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
+            self.dir.path().join("profiles").join(file)
         }
     }
 

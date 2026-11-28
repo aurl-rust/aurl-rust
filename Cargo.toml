@@ -38,6 +38,7 @@ webbrowser = "1"
 base64 = "0.23"
 sha2 = "0.11"
 toml_edit = "0.25.21"
+url = "2.5.9"
 
 [dev-dependencies]
 proptest = "1.12.0"

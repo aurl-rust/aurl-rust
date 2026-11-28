@@ -24,7 +24,7 @@ impl Display for AccessTokenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AccessTokenError::InvalidConfig(s) => write!(f, "Invalid Config: {}", s),
-            AccessTokenError::HttpError(e) => write!(f, "{}", crate::request::with_causes(e)),
+            AccessTokenError::HttpError(e) => write!(f, "{}", crate::error_chain::with_causes(e)),
             AccessTokenError::AuthorizationFailed(s) => write!(f, "Authorization failed: {}", s),
             AccessTokenError::Secret(e) => write!(f, "Can not read the secret: {}", e),
         }

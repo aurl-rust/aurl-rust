@@ -199,13 +199,11 @@ mod test {
     }
 
     use crate::discovery::AuthServerMetadata;
-    use crate::test_support::{bind, client, serve};
+    use crate::test_support::{TempDir, bind, client, serve};
 
-    fn temp_store(name: &str) -> (AuthServerStore, std::path::PathBuf) {
-        let mut dir = std::env::temp_dir();
-        dir.push(format!("aurl-cli-test-{}-{}", std::process::id(), name));
-        let _ = std::fs::remove_dir_all(&dir);
-        (AuthServerStore::new(dir.clone()), dir)
+    fn temp_store(name: &str) -> (AuthServerStore, TempDir) {
+        let dir = TempDir::new(name);
+        (AuthServerStore::new(dir.path().to_path_buf()), dir)
     }
 
     fn metadata(base: &str) -> AuthServerMetadata {
@@ -224,7 +222,7 @@ mod test {
 
     #[tokio::test]
     async fn endpoints_come_from_the_cache_without_any_request() {
-        let (store, dir) = temp_store("cache-hit");
+        let (store, _dir) = temp_store("cache-hit");
         let server = "http://127.0.0.1:9";
         store.save(server, &metadata(server)).unwrap();
         let data = profile(&format!(
@@ -239,12 +237,11 @@ mod test {
             endpoints.authorization.as_deref(),
             Some("http://127.0.0.1:9/authorize")
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_cache_miss_discovers_the_metadata_and_saves_it() {
-        let (store, dir) = temp_store("cache-miss");
+        let (store, _dir) = temp_store("cache-miss");
         let (listener, base) = bind();
         serve(
             listener,
@@ -263,12 +260,11 @@ mod test {
             .unwrap();
         assert_eq!(endpoints.token, Some(format!("{}/token", base)));
         assert!(store.load(&base).is_some());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn no_lookup_when_the_profile_has_everything_or_no_auth_server() {
-        let (store, dir) = temp_store("no-lookup");
+        let (store, _dir) = temp_store("no-lookup");
         let unreachable = "http://127.0.0.1:9";
         let explicit = profile(&format!(
             "auth_server = \"{}\"\ngrant_type = \"client_credentials\"\nauth_server_token_endpoint = \"https://own/token\"",
@@ -295,6 +291,5 @@ mod test {
             endpoints_for(&partial, &client(), &store, TIMEOUT).await,
             Err(AppError::Discovery(_))
         ));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

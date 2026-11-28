@@ -61,16 +61,11 @@ impl AuthServerStore {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::test_support::TempDir;
 
-    fn temp_store(name: &str) -> (AuthServerStore, PathBuf) {
-        let mut dir = std::env::temp_dir();
-        dir.push(format!(
-            "aurl-auth-server-test-{}-{}",
-            std::process::id(),
-            name
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        (AuthServerStore::new(dir.clone()), dir)
+    fn temp_store(name: &str) -> (AuthServerStore, TempDir) {
+        let dir = TempDir::new(name);
+        (AuthServerStore::new(dir.path().to_path_buf()), dir)
     }
 
     fn metadata(issuer: &str) -> AuthServerMetadata {
@@ -88,12 +83,11 @@ mod test {
 
     #[test]
     fn save_then_load_round_trips() {
-        let (store, dir) = temp_store("roundtrip");
+        let (store, _dir) = temp_store("roundtrip");
         let m = metadata("https://idp.example.com/realms/a");
         store.save("https://idp.example.com/realms/a", &m).unwrap();
         assert_eq!(store.load("https://idp.example.com/realms/a"), Some(m));
         assert_eq!(store.load("https://idp.example.com/realms/b"), None);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -114,7 +108,7 @@ mod test {
     fn a_broken_or_foreign_cache_file_is_ignored() {
         let (store, dir) = temp_store("broken");
         let server = "https://idp.example.com";
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(dir.path()).unwrap();
         fs::write(store.file(server), "not json").unwrap();
         assert_eq!(store.load(server), None);
 
@@ -126,6 +120,5 @@ mod test {
             .unwrap();
         fs::copy(store.file("https://other.example.com"), store.file(server)).unwrap();
         assert_eq!(store.load(server), None);
-        let _ = fs::remove_dir_all(dir);
     }
 }

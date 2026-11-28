@@ -59,8 +59,9 @@ src/
 ├── options.rs        # Parses command-line arguments via clap (`Opts` for requests, `InitOpts` for `aurl init`, `Command` picks one by argv[1])
 ├── settings.rs       # Resolves Opts + profile into Settings, and InitOpts into InitSettings (the single place that maps options to behavior)
 ├── paths.rs          # Where files live: config (profiles) and state (tokens, metadata cache). XDG, `AURL_CONFIG_DIR` / `AURL_STATE_DIR`; pure and injectable
-├── fsutil.rs         # `write_private_atomic`: temp file + rename, mode 0600
+├── fsutil.rs         # `write_private_atomic` (temp file + rename) and `create_private_new` (fails if the file exists, even under concurrent runs); both mode 0600
 ├── profile.rs        # `ProfileStore`: one TOML file per profile; typed reads (`ProfileData`) and key-level updates that keep comments (`toml_edit`)
+├── error_chain.rs    # `with_causes`: error text including its causes (reqwest's Display omits them); shared by request, oauth2 and discovery
 ├── secret.rs         # `SecretRef` (literal or `{ env = "NAME" }`) and the redacting `Secret`; resolved only when a token is requested
 ├── discovery.rs      # RFC 8414 / OIDC metadata: candidate URLs, fetch, validation. Standalone (no oauth2/profile dependency) so MCP authorization checks can reuse it
 ├── auth_server_store.rs  # Metadata cache in the state dir, keyed by sha256 of the auth server URL
@@ -75,7 +76,7 @@ src/
 ├── logger.rs         # Configures log4rs with debug/info verbosity levels
 ├── version.rs        # Version info
 ├── output.rs         # Generates curl command snippets
-├── test_support.rs   # (tests only) local mock HTTP server and a proxy-free client
+├── test_support.rs   # (tests only) local mock HTTP server that records requests, a proxy-free client, and `TempDir` (removed on drop)
 └── request/
     ├── mod.rs
     ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending (takes Settings)

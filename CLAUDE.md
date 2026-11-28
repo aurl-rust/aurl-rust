@@ -34,7 +34,8 @@ cargo fmt --check && cargo clippy -- -D warnings && cargo test --verbose
 src/
 ├── main.rs           # Entry point; initializes logger and calls CLI execution
 ├── cli.rs            # Main CLI logic; loads profiles, creates HTTP client, runs dispatcher
-├── options.rs        # Parses command-line arguments via clap
+├── options.rs        # Parses command-line arguments via clap (Opts)
+├── settings.rs       # Resolves Opts + profile into Settings (the single place that maps options to behavior)
 ├── profile.rs        # Reads ~/.aurl/profiles (INI format) for OAuth2 config
 ├── oauth2.rs         # Core OAuth2 implementation; all three grant types; token caching
 ├── authserver.rs     # Embedded HTTP server receiving the OAuth2 callback (port/path from the redirect URL)
@@ -43,22 +44,22 @@ src/
 ├── output.rs         # Generates curl command snippets
 └── request/
     ├── mod.rs
-    ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending
+    ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending (takes Settings)
     ├── response.rs        # Response types
     ├── error.rs           # Request error types
     ├── cors.rs            # CORS/redirect policy (same-origin enforcement)
-    └── modifier/          # Composable request pipeline
+    └── modifier/          # Composable request pipeline; each modifier owns only its data
         ├── mod.rs
-        ├── auth_header.rs     # Authorization header injection
-        ├── custom_headers.rs  # Custom headers (-H flags)
-        ├── body.rs            # Request body (-d flag)
-        ├── headers.rs         # General headers
+        ├── auth_header.rs     # Authorization header (Bearer or AuthHeaderTemplate)
+        ├── body.rs            # Request body
+        ├── headers.rs         # Headers resolved by settings.rs
         └── timeout.rs         # Request timeout
 ```
 
 **Key design patterns:**
 - Tokio async runtime for all I/O
-- Request modifiers implement a trait pattern for composable request building
+- `Opts` (clap) is used only by `main.rs`, `cli.rs` and `settings.rs`. `Settings::resolve` converts it once, applying precedence CLI > profile > built-in default. When adding an option, add it to `Settings`, map it in `resolve` (and the table at the top of `settings.rs`), and pass only the needed value to the component that uses it
+- Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
 - OAuth2 token caching in `~/.aurl/token/<profile>.json` with TTL-based expiration
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 

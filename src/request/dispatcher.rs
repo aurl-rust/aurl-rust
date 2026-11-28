@@ -2,24 +2,35 @@ use log::{debug, warn};
 use reqwest::{Client, StatusCode};
 
 use crate::oauth2::{AccessToken, OAuth2Config};
-use crate::options::Opts;
 use crate::output::{Curl, Output, Type};
 use crate::request::error::RequestError;
-use crate::request::modifier::{auth_header, body, custom_headers, timeout, RequestModifier};
+use crate::request::modifier::{auth_header, body, headers, timeout, RequestModifier};
 use crate::request::response::Response;
+use crate::settings::Settings;
+
 pub struct Dispatcher {
     pub client: Client,
 }
 
 impl Dispatcher {
-    pub async fn send(&self, opts: &Opts, oauth2: &OAuth2Config) -> Result<Response, RequestError> {
+    pub async fn send(
+        &self,
+        settings: &Settings,
+        oauth2: &OAuth2Config,
+    ) -> Result<Response, RequestError> {
+        let spec = &settings.request;
         let mut attempts = 0u8;
         loop {
-            let mut token = match AccessToken::load_cache(&opts.profile) {
+            let mut token = match AccessToken::load_cache(&settings.profile) {
                 Some(t) => t,
                 None => oauth2
                     .grant_type
-                    .get_access_token(oauth2, opts.timeout, &self.client, opts.callback_port)
+                    .get_access_token(
+                        oauth2,
+                        spec.timeout.as_secs(),
+                        &self.client,
+                        settings.auth.callback_port,
+                    )
                     .await
                     .map_err(RequestError::OAuth)?,
             };
@@ -27,30 +38,30 @@ impl Dispatcher {
 
             // save token in the cache
             token
-                .save_cache(&opts.profile)
+                .save_cache(&settings.profile)
                 .unwrap_or_else(|err| warn!("can not save cache. {:?}", err));
 
-            let mut req = self.client.request(opts.request.clone(), opts.url.clone());
-            req = custom_headers().modify(req, opts, oauth2)?;
-            req = auth_header(token).modify(req, opts, oauth2)?;
-            req = timeout().modify(req, opts, oauth2)?;
-            req = body().modify(req, opts, oauth2)?;
+            let mut req = self.client.request(spec.method.clone(), spec.url.clone());
+            req = headers(spec.headers.clone()).apply(req)?;
+            req = auth_header(token.access_token, settings.auth.header_template.clone())
+                .apply(req)?;
+            req = timeout(spec.timeout).apply(req)?;
+            req = body(spec.body.clone()).apply(req)?;
 
             // output 指定があったら send 実行せずに return
-            match &opts.output {
+            match &settings.output {
                 Type::Curl => {
                     return Ok(Response::SnippetGenerated(Curl::output(
-                        &req.build().unwrap(),
+                        &req.build().map_err(RequestError::Http)?,
                     )))
                 }
                 Type::None => {
-                    // output 指定が未指定 or 無効な場合
                     let res = req.send().await.map_err(RequestError::Http)?;
                     debug!("{:?}", res);
                     attempts += 1;
                     if should_refresh_token(res.status(), attempts) {
                         // キャッシュのトークンが失効していた可能性があるため、捨てて取り直す
-                        AccessToken::remove_cache(&opts.profile);
+                        AccessToken::remove_cache(&settings.profile);
                         continue;
                     }
                     return Ok(Response::Dispatched(res));

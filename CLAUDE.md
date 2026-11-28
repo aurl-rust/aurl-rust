@@ -67,6 +67,7 @@ src/
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
 - OAuth2 token caching in `~/.aurl/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real home directory in tests)
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
+- Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 22 HTTP >= 400). Do not use `unwrap()`/`expect()` outside tests
 
 ## Runtime Configuration
 

@@ -1,8 +1,7 @@
+use std::io::Write;
 use std::process::exit;
 
 use log::error;
-
-use crate::cli::AppError;
 
 mod authserver;
 mod cli;
@@ -20,26 +19,18 @@ async fn main() {
     let opts = options::parse_opts();
     logger::init_logger(opts.verbose);
     match cli::execute(opts).await {
-        Err(AppError::RequestError(e)) => {
-            error!("RequestError: {}", e);
-            exit(1);
+        Ok(outcome) => {
+            // 本文は標準出力へ（ログやエラーは標準エラー出力）
+            let mut stdout = std::io::stdout();
+            if let Err(e) = writeln!(stdout, "{}", outcome.body).and_then(|_| stdout.flush()) {
+                error!("can not write output: {}", e);
+                exit(cli::exit_code::ERROR);
+            }
+            exit(outcome.exit_code());
         }
-        Err(AppError::ProfileNotFound(profile)) => {
-            error!("Profile not found: {}", profile);
-            exit(1);
+        Err(e) => {
+            error!("{}", e);
+            exit(cli::exit_code::ERROR);
         }
-        Err(AppError::Cache(e)) => {
-            error!("Token cache error: {}", e);
-            exit(1);
-        }
-        Err(AppError::InvalidOption(e)) => {
-            error!("Invalid option: {}", e);
-            exit(1);
-        }
-        Err(AppError::InvalidConfig(e)) => {
-            error!("Invalid .aurl/profiles: {}", e);
-            exit(1);
-        }
-        Ok(_) => (),
     }
 }

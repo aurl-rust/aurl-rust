@@ -10,6 +10,7 @@ pub enum InvalidConfig {
     MissingFields(String),
     IniFileError(tini::Error),
     InvalidGrantType(String),
+    NoHomeDir,
 }
 
 impl Display for InvalidConfig {
@@ -26,6 +27,7 @@ impl Display for InvalidConfig {
                 e
             ),
             InvalidConfig::InvalidGrantType(s) => write!(f, "Invalid GrantType: {}", s),
+            InvalidConfig::NoHomeDir => write!(f, "can not find home directory"),
         }
     }
 }
@@ -41,23 +43,18 @@ impl Profile {
         }
     }
 
-    fn basedir() -> PathBuf {
-        let mut home = dirs::home_dir().unwrap();
-        home.push(".aurl/");
-        home
-    }
-
-    pub fn config_file() -> PathBuf {
-        let mut file = Profile::basedir();
+    pub fn config_file() -> Result<PathBuf, InvalidConfig> {
+        let mut file = dirs::home_dir().ok_or(InvalidConfig::NoHomeDir)?;
+        file.push(".aurl");
         file.push("profiles");
-        file
+        Ok(file)
     }
 }
 
 /// `~/.aurl/profiles` から指定したプロファイルだけを読み込む。
 /// 他のプロファイルに不備があっても影響しない。存在しなければ `Ok(None)`。
 pub fn read_profile(name: &str) -> Result<Option<OAuth2Config>, InvalidConfig> {
-    let config = Ini::from_file(&Profile::config_file()).map_err(InvalidConfig::IniFileError)?;
+    let config = Ini::from_file(&Profile::config_file()?).map_err(InvalidConfig::IniFileError)?;
     find_profile(&config, name)
 }
 

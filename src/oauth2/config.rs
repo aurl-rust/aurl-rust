@@ -98,11 +98,24 @@ impl OAuth2Config {
         ])
     }
 
+    pub fn signs_in_with_browser(&self) -> bool {
+        matches!(self.grant, Grant::AuthorizationCode { .. })
+    }
+
     pub fn from_profile(
         data: &ProfileData,
         discovered: &Endpoints,
     ) -> Result<OAuth2Config, ProfileError> {
         let missing = |key: &str| ProfileError::MissingField(key.to_string());
+        let missing_endpoint = |key: &str| {
+            ProfileError::MissingField(match data.auth_server.as_deref() {
+                Some(server) => format!(
+                    "{} (the metadata of {} has none; set it in the profile)",
+                    key, server
+                ),
+                None => format!("{} (or set auth_server)", key),
+            })
+        };
         let required =
             |value: &Option<String>, key: &str| value.clone().ok_or_else(|| missing(key));
 
@@ -118,7 +131,7 @@ impl OAuth2Config {
                     .auth_server_auth_endpoint
                     .clone()
                     .or_else(|| discovered.authorization.clone())
-                    .ok_or_else(|| missing("auth_server_auth_endpoint (or set auth_server)"))?,
+                    .ok_or_else(|| missing_endpoint("auth_server_auth_endpoint"))?,
                 redirect: required(&data.redirect, "redirect")?,
             },
             None => return Err(ProfileError::InvalidGrantType(grant_type)),
@@ -130,7 +143,7 @@ impl OAuth2Config {
                 .auth_server_token_endpoint
                 .clone()
                 .or_else(|| discovered.token.clone())
-                .ok_or_else(|| missing("auth_server_token_endpoint (or set auth_server)"))?,
+                .ok_or_else(|| missing_endpoint("auth_server_token_endpoint"))?,
             client_id: required(&data.client_id, "client_id")?,
             client_secret: data.client_secret.clone(),
             scopes: required(&data.scopes, "scopes")?,
@@ -205,6 +218,20 @@ mod test {
             load(&with("grant_type = \"auth\"\nredirect = \"http://localhost/cb\""), &none()),
             Err(ProfileError::MissingField(f)) if f.starts_with("auth_server_auth_endpoint")
         ));
+    }
+
+    #[test]
+    fn only_authorization_code_signs_in_with_a_browser() {
+        let browser = load(
+            &with(
+                "grant_type = \"auth\"\nauth_server_auth_endpoint = \"https://auth.example.com/authorize\"\nredirect = \"http://localhost:8080/callback\"",
+            ),
+            &none(),
+        )
+        .unwrap();
+        let machine = load(&with("grant_type = \"client\""), &none()).unwrap();
+        assert!(browser.signs_in_with_browser());
+        assert!(!machine.signs_in_with_browser());
     }
 
     #[test]
@@ -417,5 +444,19 @@ mod test {
             .fingerprint()
         };
         assert_eq!(with_grant("client"), with_grant("client_credentials"));
+    }
+
+    #[test]
+    fn the_missing_endpoint_message_depends_on_whether_auth_server_is_set() {
+        let common = "grant_type = \"client\"\nclient_id = \"c\"\nscopes = \"s\"";
+        let with_server = load(
+            &format!("auth_server = \"https://idp\"\n{}", common),
+            &none(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(with_server.contains("metadata of https://idp has none"));
+        let without = load(common, &none()).unwrap_err().to_string();
+        assert!(without.contains("or set auth_server"));
     }
 }

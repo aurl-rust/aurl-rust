@@ -38,6 +38,10 @@ PR 作成
 
 ## 初回だけ必要な設定（リポジトリ管理者）
 
+0. **既定ブランチを `main` にする**: Settings → General → Default branch。
+   PR・Dependabot・ルールセットはすべて `main` を前提にしています。
+   自動マージ系のワークフローは `main` 向けの PR でしか動きません（保護されていないブランチで即座にマージされるのを防ぐため）。
+
 1. **シークレット**: `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` で発行）を Settings → Secrets and variables → **Actions** に登録する
    - API キーを使う場合は、ワークフローの `claude_code_oauth_token` を `anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}` に置き換える
 2. **自動マージの許可**: Settings → General → Pull Requests → **Allow auto-merge** をオン

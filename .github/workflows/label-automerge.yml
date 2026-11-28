@@ -13,8 +13,11 @@ permissions:
 
 jobs:
   automerge:
+    # ルールセットで保護された main 向けの PR だけを対象にする。
+    # 保護されていないブランチでは --auto がチェックや承認を待たずに即座にマージするため。
     if: >-
       github.event.label.name == 'automerge' &&
+      github.event.pull_request.base.ref == 'main' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:

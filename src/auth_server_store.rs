@@ -48,19 +48,6 @@ impl AuthServerStore {
         }
     }
 
-    pub fn remove(&self, auth_server: &str) {
-        let file = self.file(auth_server);
-        if let Err(e) = fs::remove_file(&file)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!(
-                "can not remove the metadata cache {}: {}",
-                file.display(),
-                e
-            );
-        }
-    }
-
     pub fn save(&self, auth_server: &str, metadata: &AuthServerMetadata) -> Result<(), String> {
         let entry = Entry {
             auth_server: auth_server.to_string(),

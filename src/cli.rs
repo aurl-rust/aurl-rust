@@ -114,6 +114,21 @@ fn endpoints_of(metadata: AuthServerMetadata) -> Endpoints {
     }
 }
 
+async fn discover_and_cache(
+    auth_server: &str,
+    client: &Client,
+    store: &AuthServerStore,
+    timeout: Duration,
+) -> Result<Endpoints, AppError> {
+    let metadata = discover(client, auth_server, timeout)
+        .await
+        .map_err(AppError::Discovery)?;
+    if let Err(e) = store.save(auth_server, &metadata) {
+        warn!("can not cache the metadata: {}", e);
+    }
+    Ok(endpoints_of(metadata))
+}
+
 async fn endpoints_for(
     data: &ProfileData,
     client: &Client,
@@ -136,13 +151,74 @@ async fn endpoints_for(
             ),
         }
     }
-    let metadata = discover(client, auth_server, timeout)
-        .await
-        .map_err(AppError::Discovery)?;
-    if let Err(e) = store.save(auth_server, &metadata) {
-        warn!("can not cache the metadata: {}", e);
+    let endpoints = discover_and_cache(auth_server, client, store, timeout).await?;
+    Ok((endpoints, EndpointOrigin::Discovered))
+}
+
+fn cached_token_endpoint_of(data: &ProfileData, origin: EndpointOrigin) -> Option<&str> {
+    data.auth_server
+        .as_deref()
+        .filter(|_| origin == EndpointOrigin::Cache && data.auth_server_token_endpoint.is_none())
+}
+
+struct Refresh<'a> {
+    data: &'a ProfileData,
+    origin: EndpointOrigin,
+    store: &'a AuthServerStore,
+    timeout: Duration,
+}
+
+async fn send_refreshing_stale_endpoint(
+    dispatcher: &Dispatcher,
+    settings: &Settings,
+    config: &OAuth2Config,
+    refresh: &Refresh<'_>,
+) -> Result<Response, RequestError> {
+    let first = dispatcher.send(settings, config).await;
+    let (Err(RequestError::OAuth(e)), Some(auth_server)) = (
+        &first,
+        cached_token_endpoint_of(refresh.data, refresh.origin),
+    ) else {
+        return first;
+    };
+    if !e.suggests_stale_endpoint() {
+        return first;
     }
-    Ok((endpoints_of(metadata), EndpointOrigin::Discovered))
+    warn!(
+        "the token endpoint did not answer ({}); fetching the metadata of {} again",
+        e, auth_server
+    );
+    let endpoints = match discover_and_cache(
+        auth_server,
+        &dispatcher.client,
+        refresh.store,
+        refresh.timeout,
+    )
+    .await
+    {
+        Ok(endpoints) => endpoints,
+        Err(discovery) => {
+            warn!("can not fetch the metadata again: {}", discovery);
+            return first;
+        }
+    };
+    match OAuth2Config::from_profile(refresh.data, &endpoints) {
+        Ok(refreshed) if worth_retrying(config, &refreshed) => {
+            dispatcher.send(settings, &refreshed).await
+        }
+        Ok(_) => {
+            warn!("the metadata is updated; run the command again");
+            first
+        }
+        Err(e) => {
+            warn!("the fetched metadata can not be used: {}", e);
+            first
+        }
+    }
+}
+
+fn worth_retrying(failed: &OAuth2Config, refreshed: &OAuth2Config) -> bool {
+    !failed.signs_in_with_browser() && refreshed.token_endpoint != failed.token_endpoint
 }
 
 async fn execute_request(opts: Opts) -> Result<Outcome, AppError> {
@@ -166,28 +242,17 @@ async fn run_request(opts: Opts, paths: &ConfigPaths, client: Client) -> Result<
     let settings = Settings::resolve(opts, &config).map_err(AppError::InvalidOption)?;
     let cache = TokenCache::new(paths.token_dir());
     let dispatcher = Dispatcher { client, cache };
-
-    let refreshable = data
-        .auth_server
-        .as_deref()
-        .filter(|_| origin == EndpointOrigin::Cache && data.auth_server_token_endpoint.is_none());
-    let sent = match (dispatcher.send(&settings, &config).await, refreshable) {
-        (Err(RequestError::OAuth(e)), Some(auth_server)) if e.suggests_stale_endpoint() => {
-            warn!(
-                "the token endpoint did not answer ({}); fetching the metadata of {} again",
-                e, auth_server
-            );
-            auth_servers.remove(auth_server);
-            let (endpoints, _) =
-                endpoints_for(&data, &dispatcher.client, &auth_servers, timeout).await?;
-            let config =
-                OAuth2Config::from_profile(&data, &endpoints).map_err(AppError::Profile)?;
-            dispatcher.send(&settings, &config).await
-        }
-        (sent, _) => sent,
+    let refresh = Refresh {
+        data: &data,
+        origin,
+        store: &auth_servers,
+        timeout,
     };
 
-    match sent.map_err(AppError::RequestError)? {
+    let sent = send_refreshing_stale_endpoint(&dispatcher, &settings, &config, &refresh)
+        .await
+        .map_err(AppError::RequestError)?;
+    match sent {
         Response::Dispatched(res) => {
             let status = res.status();
             debug!("status: {}", status);
@@ -493,7 +558,69 @@ mod test {
     }
 
     #[tokio::test]
-    async fn a_refresh_that_cannot_fetch_the_metadata_fails_instead_of_using_the_old_cache() {
+    async fn freshly_discovered_endpoints_are_not_fetched_again_when_they_fail() {
+        let (listener, base) = bind();
+        let received = serve(listener, routes(&base, 404, true));
+        let (paths, _dir) = profile_in("no-refresh-fresh", &base, vec![]);
+
+        let result = run_request(request(&base), &paths, client()).await;
+
+        assert!(
+            matches!(result, Err(AppError::RequestError(_))),
+            "{:?}",
+            result
+        );
+        assert_eq!(discovery_requests(&received), 1);
+    }
+
+    fn config(grant: &str, token_endpoint: &str) -> OAuth2Config {
+        OAuth2Config::from_profile(
+            &profile(&format!(
+                "grant_type = \"{}\"\nclient_id = \"c\"\nscopes = \"s\"\nredirect = \"http://localhost/cb\"\nauth_server_auth_endpoint = \"https://as.example/authorize\"\nauth_server_token_endpoint = \"{}\"",
+                grant, token_endpoint
+            )),
+            &Endpoints::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_retry_needs_a_new_token_endpoint_and_a_grant_that_needs_no_browser() {
+        let old = config("client_credentials", "https://as.example/old");
+        let new = config("client_credentials", "https://as.example/new");
+        assert!(worth_retrying(&old, &new));
+        assert!(!worth_retrying(&old, &old));
+        let old = config("authorization_code", "https://as.example/old");
+        let new = config("authorization_code", "https://as.example/new");
+        assert!(!worth_retrying(&old, &new));
+    }
+
+    #[test]
+    fn only_a_token_endpoint_taken_from_the_cache_can_be_stale() {
+        let cached = profile("auth_server = \"https://as.example\"");
+        let explicit = profile(
+            "auth_server = \"https://as.example\"\nauth_server_token_endpoint = \"https://own/token\"",
+        );
+        assert_eq!(
+            cached_token_endpoint_of(&cached, EndpointOrigin::Cache),
+            Some("https://as.example")
+        );
+        assert_eq!(
+            cached_token_endpoint_of(&explicit, EndpointOrigin::Cache),
+            None
+        );
+        assert_eq!(
+            cached_token_endpoint_of(&cached, EndpointOrigin::Discovered),
+            None
+        );
+        assert_eq!(
+            cached_token_endpoint_of(&cached, EndpointOrigin::NotNeeded),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_cannot_fetch_the_metadata_reports_the_token_endpoint_error() {
         let (listener, base) = bind();
         serve(listener, routes(&base, 200, false));
         let (paths, _dir) = profile_in("refresh-fails", &base, vec![]);
@@ -502,7 +629,7 @@ mod test {
         let result = run_request(request(&base), &paths, client()).await;
 
         assert!(
-            matches!(result, Err(AppError::Discovery(_))),
+            matches!(result, Err(AppError::RequestError(RequestError::OAuth(_)))),
             "{:?}",
             result
         );

@@ -79,7 +79,10 @@ mod test {
             .basic_auth("username", Some("password"))
             .build()
             .unwrap();
-        let auth = base64::encode("username:password".as_bytes());
+        let auth = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode("username:password")
+        };
         assert_eq!(
             Curl::output(&req),
             format!(

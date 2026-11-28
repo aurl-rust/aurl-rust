@@ -1,3 +1,5 @@
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::Rng;
 use rand::distributions::Alphanumeric;
 use sha2::{Digest, Sha256};
@@ -28,13 +30,13 @@ impl Pkce {
 // https://datatracker.ietf.org/doc/html/rfc7636#section-4.2
 fn challenge(verifier: &str) -> String {
     assert!(verifier.len() >= 43 && verifier.len() <= 128);
-    base64_url::encode(&Sha256::digest(verifier.as_bytes()))
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 /// 認可リクエストの state（128bit の乱数）
 pub fn random_state() -> String {
     let val: [u8; 16] = rand::thread_rng().r#gen();
-    base64_url::encode(&val)
+    URL_SAFE_NO_PAD.encode(val)
 }
 
 #[cfg(test)]

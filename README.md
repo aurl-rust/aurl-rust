@@ -52,6 +52,12 @@ Options:
           Never open a browser or wait for a sign-in. Exit with code 3 when a token needs one
       --json
           Print the result (and any error) as one JSON object on stdout
+      --follow-redirects <POLICY>
+          Which redirects of the API request to follow [default: same-origin]. Credentials are never sent to another origin [possible values: same-origin, same-host, allow-list, any, none]
+      --redirect-allow <HOST>
+          Also follow redirects to this host (*.example.com for its subdomains). Can be specified multiple times; selects allow-list
+      --max-redirects <N>
+          Maximum number of redirects to follow [default: 5]
   -h, --help
           Print help
 
@@ -61,6 +67,35 @@ To create a profile from an authorization server's metadata, run `aurl init --he
 - The response body (or the curl command with `--output curl`) is written to stdout. Logs and errors are written to stderr.
 - HTTPS certificates are verified with the OS certificate store (rustls). To trust an additional CA, add it to the OS store (on Linux, `SSL_CERT_FILE` also works).
 - Exit status: `0` success, `1` error (profile, option, authorization, network), `22` HTTP status 400 or above (same as `curl --fail`).
+
+### Redirects
+
+By default aurl follows up to 5 redirects of your request within the same origin (scheme, host and port). Choose another policy with `--follow-redirects`, or with `redirect_policy` in the profile.
+
+|policy|follows|
+|------|-------|
+|`same-origin` (default)|the origin of the URL you gave|
+|`same-host`|the same host (any port) and its subdomains. `api.example.com` allows `eu.api.example.com`, but not `example.com` or `www.example.com`|
+|`allow-list`|the same origin, and the hosts in `--redirect-allow` / `redirect_allow` (`example.com` is that host only, `*.example.com` is its subdomains only)|
+|`any`|every host|
+|`none`|nothing. You get the 3xx response, as with `curl`|
+
+```
+$ aurl --redirect-allow files.example.com https://api.example.com/download
+$ aurl --follow-redirects none https://api.example.com/old-path
+```
+
+- **Credentials are never sent to another origin**, with any policy. Once a redirect leaves the origin of the URL you gave, aurl drops its auth header (`Authorization: Bearer` or your auth header template), the `-H` headers whose name suggests a credential (see the next section) and `Host`, and does not add them again even if a later redirect comes back. Other `-H` headers and, with 307 and 308, the body are forwarded, so do not put a secret in them when you allow other origins. To send the token to another host, run aurl again with that URL.
+- A redirect from `https` to `http` is never followed.
+- 303 changes the request to `GET` without a body (`HEAD` stays `HEAD`). 301 and 302 do the same for `POST`. Otherwise the method and the body are kept.
+- aurl stops when it would send the same method to the same URL again (a loop), or after `--max-redirects` redirects.
+- When aurl does not follow a redirect, it prints the reason to stderr and returns the 3xx response. The exit status is `0`.
+- A 401 after a redirect gets a new token and repeats the request once, only if the token was sent to the server that answered 401.
+- aurl does not add a `Referer` header, and keeps no cookies between redirects.
+- `--timeout` covers the request and its redirects together.
+- These settings apply to your request only. Token requests and metadata discovery always stay within their own origin. `--output curl` prints the command without following anything.
+
+`--redirect-allow` replaces `redirect_allow` of the profile, and can be combined only with `--follow-redirects allow-list`.
 
 ### Secrets in logs and errors
 
@@ -110,7 +145,7 @@ $ aurl -p dev https://api.example.com/me
 
 ## Profile
 
-One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain letters, digits, `.`, `_` and `-`, and must start with a letter or a digit. Values are strings. Unknown keys are ignored with a warning.
+One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain letters, digits, `.`, `_` and `-`, and must start with a letter or a digit. Values are strings unless the table says otherwise. Unknown keys are ignored with a warning.
 
 |key          | description | required | example |
 |-------------|-------------|---------|---------|
@@ -126,6 +161,9 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 |`default_content_type` | Content-Type used when you do not pass one with `-H` | optional, but recommended | `application/json` |
 |`default_user_agent` | User-Agent used when you do not pass one with `-H` | optional | `my-tool/1.0` |
 |`default_auth_header_template` | Put the access token in a custom header instead of `Authorization: Bearer`. | optional | `x-hogehoge=hoge $token`
+|`redirect_policy` | Which redirects of your request to follow. See [Redirects](#redirects). Not related to `redirect`. | optional | `same-host`
+|`redirect_allow` | Array of hosts for `allow-list`. Setting it alone selects `allow-list`. | optional | `["cdn.example.com", "*.files.example.com"]`
+|`max_redirects` | Integer. Maximum number of redirects to follow (default 5). | optional | `10`
 
 ### Token cache
 

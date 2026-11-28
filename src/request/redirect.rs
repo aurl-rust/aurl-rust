@@ -1,17 +1,13 @@
 use log::{debug, error};
-use reqwest::Url;
 use reqwest::redirect::Policy;
+use reqwest::{Method, Url};
 use url::Host;
 
 use crate::host_pattern::{HostPattern, is_subdomain};
 
-const DEFAULT_MAX_REDIRECTS: usize = 5;
+pub const DEFAULT_MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the default scope can be selected")
-)]
 pub enum RedirectScope {
     SameOrigin,
     SameHostOrSubdomain,
@@ -24,6 +20,15 @@ pub enum RedirectScope {
 pub struct RedirectPolicy {
     scope: RedirectScope,
     max_redirects: usize,
+}
+
+impl RedirectPolicy {
+    pub fn new(scope: RedirectScope, max_redirects: usize) -> RedirectPolicy {
+        RedirectPolicy {
+            scope,
+            max_redirects,
+        }
+    }
 }
 
 impl Default for RedirectPolicy {
@@ -85,7 +90,33 @@ pub fn decide(policy: &RedirectPolicy, chain: &[Url], next: &Url) -> RedirectDec
         return Stop(StopReason::Loop);
     }
     Follow {
-        keep_credentials: same_origin,
+        keep_credentials: stays_on_origin(original, chain, next),
+    }
+}
+
+fn stays_on_origin(original: &Url, chain: &[Url], next: &Url) -> bool {
+    chain
+        .iter()
+        .chain([next])
+        .all(|url| url.origin() == original.origin())
+}
+
+pub fn decide_request(
+    policy: &RedirectPolicy,
+    sent: &[(Method, Url)],
+    method: &Method,
+    next: &Url,
+) -> RedirectDecision {
+    let chain: Vec<Url> = sent.iter().map(|(_, url)| url.clone()).collect();
+    let decision = decide(policy, &chain, next);
+    let repeated = sent.iter().any(|(m, url)| m == method && url == next);
+    match (decision, chain.first()) {
+        (RedirectDecision::Stop(StopReason::Loop), Some(original)) if !repeated => {
+            RedirectDecision::Follow {
+                keep_credentials: stays_on_origin(original, &chain, next),
+            }
+        }
+        _ => decision,
     }
 }
 
@@ -267,6 +298,28 @@ mod test {
             ),
             FOLLOW_WITHOUT_CREDENTIALS
         );
+    }
+
+    #[test]
+    fn credentials_do_not_come_back_after_leaving_the_origin() {
+        let chain = [parse("https://example.com/a"), parse("https://evil.test/b")];
+        assert_eq!(
+            decide(
+                &policy(RedirectScope::Any),
+                &chain,
+                &parse("https://example.com/c")
+            ),
+            FOLLOW_WITHOUT_CREDENTIALS
+        );
+    }
+
+    #[test]
+    fn the_same_url_is_a_loop_only_for_the_same_method() {
+        let url = parse("https://example.com/a");
+        let sent = [(Method::POST, url.clone())];
+        let to = |method| decide_request(&RedirectPolicy::default(), &sent, &method, &url);
+        assert_eq!(to(Method::GET), FOLLOW_WITH_CREDENTIALS);
+        assert_eq!(to(Method::POST), stop(StopReason::Loop));
     }
 
     #[test]
@@ -570,7 +623,44 @@ mod test {
             let mut chain = vec![first];
             chain.extend(rest);
             if let RedirectDecision::Follow { keep_credentials } = decide(&policy, &chain, &next) {
-                prop_assert_eq!(keep_credentials, chain[0].origin() == next.origin());
+                let stayed = chain.iter().chain([&next]).all(|url| url.origin() == chain[0].origin());
+                prop_assert_eq!(keep_credentials, stayed);
+            }
+        }
+
+        #[test]
+        fn a_repeated_request_is_never_followed(
+            policy in any_policy(),
+            first in any_url(),
+            rest in any_chain(),
+            seen in any::<prop::sample::Index>(),
+        ) {
+            let sent: Vec<(Method, Url)> = std::iter::once(first)
+                .chain(rest)
+                .map(|url| (Method::GET, url))
+                .collect();
+            let (method, next) = sent[seen.index(sent.len())].clone();
+            prop_assert!(!followed(decide_request(&policy, &sent, &method, &next)));
+        }
+
+        #[test]
+        fn a_new_method_does_not_widen_where_a_request_may_go(
+            policy in any_policy(),
+            first in any_url(),
+            rest in any_chain(),
+            next in any_url(),
+        ) {
+            let chain: Vec<Url> = std::iter::once(first).chain(rest).collect();
+            let sent: Vec<(Method, Url)> = chain.iter().map(|u| (Method::POST, u.clone())).collect();
+            let by_url = decide(&policy, &chain, &next);
+            let by_request = decide_request(&policy, &sent, &Method::GET, &next);
+            if by_url != stop(StopReason::Loop) {
+                prop_assert_eq!(by_url, by_request);
+            }
+            if let RedirectDecision::Follow { keep_credentials } = by_request {
+                let stayed = chain.iter().chain([&next]).all(|u| u.origin() == chain[0].origin());
+                prop_assert_eq!(keep_credentials, stayed);
+                prop_assert!(chain.len() <= policy.max_redirects);
             }
         }
     }

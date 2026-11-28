@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Add `--follow-redirects`, `--redirect-allow` and `--max-redirects` (profile keys `redirect_policy`, `redirect_allow`, `max_redirects`) to follow redirects to other origins. The auth header and credential-like `-H` headers are never sent to another origin
+- Redirects of the API request: a loop now stops at the first repeated request, aurl no longer adds a `Referer` header, and a 401 refreshes the token only if the token was sent to the server that answered
 - **Breaking:** rename the command from `aurl-rust` to `aurl` (the crate, the repository and the release archive names are unchanged)
 - Stop installing the unused `version` binary with `cargo install`
 - Remove the Claude review, review reply and auto-merge workflows; `main` requires the CI jobs to pass, and auto-merge is enabled per pull request (automatically for Dependabot patch and minor updates)

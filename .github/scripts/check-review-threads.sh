@@ -8,7 +8,9 @@ set -euo pipefail
 owner=${REPO%/*}; name=${REPO#*/}
 
 copilot_reviews=$(gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --paginate \
-  --jq '[.[] | select(.user.login | test("copilot"; "i"))] | length' | awk '{s+=$1} END {print s+0}')
+  --jq '[.[] | select((.user.login | test("copilot"; "i")) and ((.body // "") | test("unable to review"; "i") | not))] | length' \
+  | awk '{s+=$1} END {print s+0}')
+# 「Copilot was unable to review this pull request ...」（利用枠不足など）はレビューとして数えない
 if [ "$copilot_reviews" -eq 0 ]; then
   echo "::error::GitHub Copilot のレビューがまだありません（レビュー投稿時にこのチェックは再実行されます）"
   echo "### GitHub Copilot のレビュー待ち" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

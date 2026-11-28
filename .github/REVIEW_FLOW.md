@@ -45,7 +45,9 @@ PR 作成
 1. **シークレット**: `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` で発行）を Settings → Secrets and variables → **Actions** に登録する
    - API キーを使う場合は、ワークフローの `claude_code_oauth_token` を `anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}` に置き換える
 2. **自動マージの許可**: Settings → General → Pull Requests → **Allow auto-merge** をオン
-3. **ルールセット**: Settings → Rules → Rulesets で `main` 向けに作成
+3. **ルールセット**: Settings → Rules → Rulesets → New ruleset → **Import a ruleset** で
+   `.github/rulesets/main.json` を読み込む（以下の内容がまとめて設定される。手で作る場合も同じ内容にする）
+   - 対象: 既定ブランチ（`main`）。削除と force push も禁止
    - Require a pull request before merging
      - **Required approvals: 1**
      - **Dismiss stale pull request approvals when new commits are pushed** をオン（Claude の修正 push 後の最終状態を人が承認するため）
@@ -77,7 +79,9 @@ PR 作成
      ```
 7. **Claude GitHub App** がこのリポジトリにインストールされていること
 
-ルールセットがないと、`gh pr merge --auto` はチェックを待たずにマージしたり、失敗したりします。必ず 3 を先に設定してください。
+ルールセットがないと、`gh pr merge --auto` はチェックを待たずに即座にマージします。必ず 3 を先に設定してください。
+自動マージ系のワークフローは、予約の前に `.github/scripts/check-branch-protection.sh` でマージ先のルール（承認 1 件以上と必須チェック）を API で確認し、無ければ予約せず PR にコメントします。
+この確認はルールセットだけを見ます（旧来の「Branch protection rules」で設定した場合は保護なしと判定され、自動マージされません）。
 
 ## 補足
 - Copilot の承認は、承認後に新しいコミットが push されると取り消されます。Dependabot の PR では Claude はコードを変更しないため、取り消されません。
@@ -85,6 +89,8 @@ PR 作成
 - Copilot に手動で再レビューさせたいときは `gh pr edit <番号> --add-reviewer @copilot`。
 
 ## 運用開始後に確認すること
-- Copilot のレビューで Review Address が起動するか。起動しない場合は、ワークフローの `if:` と `allowed_bots` の Copilot のログイン名を実際の表記に合わせます（ログイン名は公式ドキュメントで確認できませんでした）。
+- Copilot のレビューで Review Address が起動するか。Copilot のレビュー投稿者は `copilot-pull-request-reviewer[bot]`（#72 で確認）で、判定は「copilot」を含むかで行っています。
+- Copilot の利用枠が足りないと、「Copilot was unable to review this pull request ...」というレビューだけが投稿されます。
+  Review Threads はこれをレビュー済みと数えないため、その PR はマージされません。手動依頼の費用は依頼した人に、自動レビューの費用は PR 作成者（Bot の PR は Organization）に付きます。
 - Dependabot の PR にレビューが付かない場合は、5 の従量課金の設定を確認します。付かない間は Review Threads が失敗したままで、マージはされません。
 - Dependabot の PR が承認待ちで止まる場合は、Copilot のレビューの総評（承認判断）を確認します。6 の Organization 側の許可が漏れていることもあります。

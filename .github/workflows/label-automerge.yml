@@ -21,6 +21,31 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        if: github.event.action == 'labeled'
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Check branch protection
+        if: github.event.action == 'labeled'
+        id: protection
+        continue-on-error: true
+        run: .github/scripts/check-branch-protection.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+
+      - name: Report missing protection
+        if: steps.protection.outcome == 'failure'
+        run: |
+          gh pr comment "$PR_URL" --body "マージ先の \`$BASE\` に、承認必須と必須チェックのルールセットが設定されていないため、自動マージを予約しませんでした。手順は .github/REVIEW_FLOW.md の「初回だけ必要な設定」を参照してください。"
+          exit 1
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Enable auto-merge
         if: github.event.action == 'labeled'
         run: gh pr merge --auto --squash "$PR_URL"

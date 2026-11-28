@@ -24,6 +24,7 @@
 
 ## Dependabot の PR
 依存更新の PR では、次を重点的に確認する。
+- Rust（`rust-toolchain.toml`）の更新では、リリースノートにある互換性の変更（lint の既定値、非推奨の削除など）が影響しないか
 - 更新されるクレート / Action の変更履歴に破壊的変更がないか
 - 新しいバージョンの MSRV が、`rust-toolchain.toml` で固定した Rust 以下か（超える場合は changes）
 - `Cargo.lock` の差分に、意図しない依存の追加がないか

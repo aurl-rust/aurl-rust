@@ -36,3 +36,18 @@ jobs:
       run: cargo fmt --check && cargo clippy -- -D warnings
     - name: Run tests
       run: cargo test --verbose
+
+  # Cargo.toml の rust-version（依存が必要とする最低の Rust）で本当にビルドできるかを検査する。
+  # 依存の更新でより新しい Rust が必要になったら、ここが失敗するので rust-version を上げる。
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install the rust-version toolchain
+      run: |
+        msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+        rustup toolchain install "$msrv" --profile minimal
+        echo "MSRV=$msrv" >> "$GITHUB_ENV"
+    - uses: Swatinem/rust-cache@v2
+    - name: Check with rust-version
+      run: cargo +"$MSRV" check --locked

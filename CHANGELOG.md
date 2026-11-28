@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Correct `rust-version` to 1.88 (the oldest Rust the dependencies build with) and check it in CI (`msrv` job)
+- Dependabot also updates the Rust toolchain (`rust-toolchain.toml`); patch/minor dependency updates and new stable Rust releases are auto-merged
 - Update reqwest 0.11 → 0.13, rand 0.8 → 0.10, sha2 0.10 → 0.11 (and tokio, serde, hyper, etc. through the lockfile)
 - TLS now uses rustls with the OS certificate store (rustls-platform-verifier) instead of native-tls/OpenSSL; OpenSSL is no longer required
 - Error messages include the underlying cause (e.g. `invalid peer certificate: UnknownIssuer`)

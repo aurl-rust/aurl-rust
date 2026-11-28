@@ -1,79 +1,24 @@
-name: Claude Review
+name: Review Address
 
-# 1. review : PR を自動レビューし、指摘をインラインコメントで残す（必須チェック）
-# 2. address: 未解決のレビュースレッドそれぞれに「対応 / 見送り / 要判断」で返信し、
-#             対応・見送りのスレッドを解決済みにする
+# レビュー（GitHub Copilot または人）が投稿されたら、Claude が未解決のレビュースレッドを
+# 1 件ずつ「対応 / 見送り / 要判断」で返信し、対応・見送りのスレッドを解決済みにする。
+# レビュー自体は main のルールセットで Copilot に自動で依頼する（.github/copilot-instructions.md）。
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
   pull_request_review:
     types: [submitted]
 
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
-  # 途中キャンセルすると未投稿のレビューコメントが失われるため、キャンセルしない
+  group: review-address-${{ github.event.pull_request.number }}
+  # 対応の途中でキャンセルすると、返信と解決が中途半端になるためキャンセルしない
   cancel-in-progress: false
 
 jobs:
-  review:
-    # Claude 自身の修正 push では再レビューしない（無限ループ防止）。スキップされたジョブは成功扱い。
-    if: >-
-      github.event_name == 'pull_request' &&
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.sender.login != 'claude[bot]'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-      id-token: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - uses: anthropics/claude-code-action@v1
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          allowed_bots: "dependabot[bot]"
-          prompt: |
-            REPO: ${{ github.repository }}
-            PR NUMBER: ${{ github.event.pull_request.number }}
-            PR AUTHOR: ${{ github.event.pull_request.user.login }}
-
-            あなたはこのリポジトリ（Rust 製の OAuth2 対応 HTTP クライアント CLI）のコードレビュアーです。
-            まず CLAUDE.md を読み、`gh pr view` と `gh pr diff` で変更内容を把握してからレビューしてください。
-
-            観点:
-            - 正しさ: ロジックの誤り、エラー処理、panic（unwrap/expect）の新規追加
-            - セキュリティ: トークン・client_secret の漏えい（ログ出力含む）、TLS 検証、リダイレクト先の扱い、OAuth の state/PKCE
-            - 互換性: Rust 1.60.0（rust-toolchain.toml）でビルドできること。依存の MSRV が 1.60 を超えていないか
-            - テスト: 振る舞いの変更にテストが伴っているか
-            - CLAUDE.md のルールへの違反
-
-            PR AUTHOR が dependabot[bot] の場合は、依存更新として次を重点的に確認してください:
-            - 更新される各クレート / Action の変更履歴に破壊的変更がないか
-            - 新しいバージョンの MSRV が Rust 1.60 以下か
-            - Cargo.lock の差分に、意図しない依存の追加がないか
-
-            コメントのルール:
-            - 指摘は該当行へのインラインコメント（mcp__github_inline_comment__create_inline_comment）で行う
-            - 本文は日本語。先頭に重要度を付ける: [must]（マージ前に必ず直す）/ [should]（直すのが望ましい）/ [nit]（好みの範囲）
-            - 根拠と、可能なら具体的な修正案を書く。問題がない箇所へのコメントや、褒めるだけのコメントはしない
-            - 最後に `gh pr comment` で、総評と指摘件数（重要度別）を 5 行以内でまとめる。指摘がなければその旨だけ書く
-          claude_args: |
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Glob,Grep"
-
   address:
-    needs: review
-    # review の直後（pull_request）か、人がレビューを投稿した時（pull_request_review）に動く
+    # Copilot か人のレビューで動く。Claude 自身の返信（これもレビュー扱い）では動かない。
+    # contains() は大文字小文字を区別しない（Copilot のログイン名表記の揺れを吸収）
     if: >-
-      always() &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (
-        (github.event_name == 'pull_request' && needs.review.result == 'success') ||
-        (github.event_name == 'pull_request_review' && github.event.review.user.type != 'Bot')
-      )
+      (github.event.review.user.type != 'Bot' || contains(github.event.review.user.login, 'copilot'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,9 +55,10 @@ jobs:
         if: steps.threads.outputs.unresolved != '0'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          allowed_bots: "dependabot[bot]"
+          allowed_bots: "dependabot[bot],Copilot,copilot-pull-request-reviewer[bot]"
           prompt: |
             REPO: ${{ github.repository }}
+            REVIEWER: ${{ github.event.review.user.login }}
             PR NUMBER: ${{ github.event.pull_request.number }}
             PR AUTHOR: ${{ github.event.pull_request.user.login }}
             BRANCH: ${{ github.event.pull_request.head.ref }}

@@ -21,6 +21,16 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # ルールセットの自動レビュー依頼が Bot の PR に効かない場合に備えて、明示的にも依頼する
+      - name: Request GitHub Copilot review
+        if: github.event.action == 'opened'
+        continue-on-error: true
+        run: gh api -X POST "repos/$REPO/pulls/$PR_NUMBER/requested_reviewers" -f 'reviewers[]=copilot-pull-request-reviewer[bot]'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+
       - name: Enable auto-merge (patch / minor)
         if: steps.meta.outputs.update-type != 'version-update:semver-major'
         run: gh pr merge --auto --squash "$PR_URL"
@@ -32,7 +42,7 @@ jobs:
         if: steps.meta.outputs.update-type == 'version-update:semver-major'
         run: |
           gh pr edit "$PR_URL" --add-label needs-human
-          gh pr comment "$PR_URL" --body "メジャーバージョンの更新のため自動マージしません。Claude のレビュー結果を確認のうえ、人が判断してマージしてください。"
+          gh pr comment "$PR_URL" --body "メジャーバージョンの更新のため自動マージしません。Copilot のレビュー結果を確認のうえ、人が判断してマージしてください。"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

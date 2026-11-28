@@ -1,6 +1,6 @@
 name: Review Threads
 
-# 必須チェック: すべてのレビューコメントに「対応 or 見送り（理由）」の返信があること
+# 必須チェック: Copilot のレビューが済んでいて、すべてのレビューコメントに「対応 or 見送り（理由）」の返信があること
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
-      - name: Check every review thread has a reply
+      - name: Check Copilot review and replies to every thread
         run: .github/scripts/check-review-threads.sh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

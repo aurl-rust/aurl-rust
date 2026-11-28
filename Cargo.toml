@@ -12,11 +12,7 @@ repository = "https://github.com/cm-kazup0n/aurl-rust"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [[bin]]
-name = "version"
-path = "scripts/version.rs"
-
-[[bin]]
-name = "aurl-rust"
+name = "aurl"
 path = "src/main.rs"
 
 # `cargo kani` が付ける cfg(kani)（src/**/verification）を未知の cfg として警告しない

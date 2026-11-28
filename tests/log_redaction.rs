@@ -125,7 +125,7 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_aurl-rust"))
+        let output = Command::new(env!("CARGO_BIN_EXE_aurl"))
             .args(["-p", "dev", "--timeout", "5"])
             .args(args)
             .env("AURL_CONFIG_DIR", self.0.join("config"))

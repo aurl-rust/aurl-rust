@@ -27,7 +27,7 @@ PR 作成
 
 - 人がレビューを投稿した場合も Review Address が動き、同じ A / B / C のルールで処理します。
 - C（要判断）のスレッドは未解決のまま残るため、人が判断して解決するまでマージされません。
-- Copilot が指摘を残した PR や、問題ありと判断した PR は Copilot が承認しないため、Dependabot の PR でも自動マージされず人の判断待ちになります。
+- Copilot はレビューの総評で「承認してよいか」を判断します。承認しなかった場合は、Dependabot の PR でも自動マージされず人の判断待ちになります。
 - Copilot の承認が数えられるのは、変更ファイルがすべて依存ファイル（`Cargo.toml` / `Cargo.lock` / `.github/workflows/*.yml`）の PR だけです。
   Copilot は PR 側のブランチの指示ファイル（`copilot-instructions.md`）を読むため、指示ファイルを書き換える PR で承認を誘導されないよう、この制限をかけています。
 - Dependabot の PR では Claude はコードを変更しません。修正が要る指摘は C になります。

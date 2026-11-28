@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Update reqwest 0.11 → 0.13, rand 0.8 → 0.10, sha2 0.10 → 0.11 (and tokio, serde, hyper, etc. through the lockfile)
+- TLS now uses rustls with the OS certificate store (rustls-platform-verifier) instead of native-tls/OpenSSL; OpenSSL is no longer required
+- Error messages include the underlying cause (e.g. `invalid peer certificate: UnknownIssuer`)
 - Update clap 3 → 4 (options and defaults are unchanged; help and error messages use the clap 4 format)
 - Update dirs 4 → 7, webbrowser 0.8 → 1, tini 1.0 → 1.3, and base64 0.13 → 0.23 (drop base64-url; PKCE uses the URL-safe no-padding engine)
 - Update the Rust toolchain from 1.60.0 to 1.100.1 and the edition from 2021 to 2024

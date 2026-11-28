@@ -1,7 +1,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::Rng;
-use rand::distributions::Alphanumeric;
+use rand::RngExt;
+use rand::distr::Alphanumeric;
 use sha2::{Digest, Sha256};
 
 /// PKCE（RFC 7636）の code_verifier と code_challenge（S256）
@@ -14,7 +14,7 @@ pub const CHALLENGE_METHOD: &str = "S256";
 
 impl Pkce {
     pub fn generate() -> Pkce {
-        let verifier: String = rand::thread_rng()
+        let verifier: String = rand::rng()
             .sample_iter(Alphanumeric)
             .take(64)
             .map(char::from)
@@ -35,7 +35,7 @@ fn challenge(verifier: &str) -> String {
 
 /// 認可リクエストの state（128bit の乱数）
 pub fn random_state() -> String {
-    let val: [u8; 16] = rand::thread_rng().r#gen();
+    let val: [u8; 16] = rand::random();
     URL_SAFE_NO_PAD.encode(val)
 }
 

@@ -4,7 +4,6 @@ use rand::RngExt;
 use rand::distr::Alphanumeric;
 use sha2::{Digest, Sha256};
 
-/// PKCE（RFC 7636）の code_verifier と code_challenge（S256）
 pub struct Pkce {
     pub verifier: String,
     pub challenge: String,
@@ -33,7 +32,6 @@ fn challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-/// 認可リクエストの state（128bit の乱数）
 pub fn random_state() -> String {
     let val: [u8; 16] = rand::random();
     URL_SAFE_NO_PAD.encode(val)
@@ -45,7 +43,6 @@ mod test {
     use proptest::prelude::*;
 
     proptest! {
-        // RFC 7636 4.1 の文字・長さの verifier なら、challenge は常に 43 文字の base64url（パディングなし）
         #[test]
         fn challenge_is_43_url_safe_chars(verifier in "[A-Za-z0-9._~-]{43,128}") {
             let c = challenge(&verifier);

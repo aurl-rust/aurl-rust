@@ -3,7 +3,6 @@ use log4rs::append::console::{ConsoleAppender, Target};
 use log4rs::config::{Appender, Config, Root};
 use log4rs::encode::pattern::PatternEncoder;
 
-/// ログはすべて標準エラー出力に出す（標準出力はレスポンス本文と curl スニペット専用）
 pub fn init_logger(verbose: bool) {
     let (level, pattern) = if verbose {
         (LevelFilter::Debug, "**** {m}{n}")

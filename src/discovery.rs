@@ -1,25 +1,11 @@
-//! 認可サーバのメタデータ取得（RFC 8414 と OpenID Connect Discovery 1.0）。
-//!
-//! 他のモジュールに依存しない。認可サーバの URL（issuer）から、メタデータの置き場所の
-//! 候補を作り、取得して検証する。MCP の認可の検証など、別の用途からも使えるようにしてある。
-//!
-//! 候補の順序（issuer にパスがあるとき、RFC 8414 は `/.well-known/...` をホストとパスの間に挿入する）:
-//!
-//! | issuer                          | 試す URL                                                                 |
-//! |---------------------------------|--------------------------------------------------------------------------|
-//! | `https://idp.example.com`       | `/.well-known/oauth-authorization-server`、`/.well-known/openid-configuration` |
-//! | `https://idp.example.com/realms/a` | `/.well-known/oauth-authorization-server/realms/a`、`/.well-known/openid-configuration/realms/a`、`/realms/a/.well-known/openid-configuration` |
-
 use std::fmt::Display;
 use std::time::Duration;
 
 use reqwest::{Client, Url, header::ACCEPT};
 use serde::{Deserialize, Serialize};
 
-/// メタデータとして受け取る本文の上限。悪意のあるサーバに巨大な応答を返されても読み込みきらない
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
-/// RFC 8414 のメタデータのうち、aurl が使う項目
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthServerMetadata {
     pub issuer: String,
@@ -40,7 +26,7 @@ pub struct AuthServerMetadata {
 }
 
 impl AuthServerMetadata {
-    /// その grant に対応しているか。項目がなければ、RFC 8414 の既定値（`authorization_code` と `implicit`）とみなす
+    /// 省略時は RFC 8414 §2 の既定値 `["authorization_code", "implicit"]`
     pub fn supports_grant(&self, grant: &str) -> bool {
         match &self.grant_types_supported {
             Some(grants) => grants.iter().any(|g| g == grant),
@@ -48,14 +34,14 @@ impl AuthServerMetadata {
         }
     }
 
-    /// PKCE の S256 に対応していると明示しているか（項目がなければ対応を示していないので false）
+    /// 省略時は PKCE 非対応（RFC 8414 §2 `code_challenge_methods_supported`）
     pub fn supports_pkce_s256(&self) -> bool {
         self.code_challenge_methods_supported
             .as_ref()
             .is_some_and(|methods| methods.iter().any(|m| m == "S256"))
     }
 
-    /// そのクライアント認証方式に対応しているか。項目がなければ、既定値の `client_secret_basic` とみなす
+    /// 省略時は `client_secret_basic`（RFC 8414 §2）
     pub fn supports_token_auth_method(&self, method: &str) -> bool {
         match &self.token_endpoint_auth_methods_supported {
             Some(methods) => methods.iter().any(|m| m == method),
@@ -70,7 +56,6 @@ impl AuthServerMetadata {
     }
 }
 
-/// 候補 1 件を試した結果
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attempt {
     pub url: String,
@@ -79,9 +64,7 @@ pub struct Attempt {
 
 #[derive(Debug, PartialEq)]
 pub enum DiscoveryError {
-    /// issuer として使えない値（URL でない、https でない、クエリを含む、など）
     InvalidAuthServer(String),
-    /// すべての候補で取得できなかった
     NotFound {
         auth_server: String,
         attempts: Vec<Attempt>,
@@ -112,7 +95,6 @@ impl Display for DiscoveryError {
     }
 }
 
-/// URL が使えるか確認する。https か、ループバック宛の http（ローカルでの確認用）だけを許す
 fn check_url(value: &str, what: &str) -> Result<Url, String> {
     let url =
         Url::parse(value).map_err(|e| format!("{} is not a valid URL ({}): {}", what, e, value))?;
@@ -139,7 +121,6 @@ fn check_url(value: &str, what: &str) -> Result<Url, String> {
 fn is_loopback(url: &Url) -> bool {
     match url.host_str() {
         Some("localhost") => true,
-        // IPv6 は `[::1]` のように角括弧付きで返る
         Some(host) => host
             .trim_matches(['[', ']'])
             .parse::<std::net::IpAddr>()
@@ -148,7 +129,7 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
-/// メタデータの置き場所の候補（試す順）
+/// RFC 8414 §3.1 は `/.well-known/<suffix>` をホストとパスの間に入れ、OIDC Discovery 1.0 §4.1 は issuer の後ろに付ける
 pub fn candidate_urls(auth_server: &str) -> Result<Vec<Url>, DiscoveryError> {
     let url = check_url(auth_server, "the authorization server URL")
         .map_err(DiscoveryError::InvalidAuthServer)?;
@@ -178,13 +159,12 @@ fn invalid_server(auth_server: &str, why: &str) -> DiscoveryError {
     DiscoveryError::InvalidAuthServer(format!("{} ({})", auth_server, why))
 }
 
-/// 末尾の `/` の有無だけを無視して issuer を比べる（Auth0 などは末尾に `/` を付けた issuer を返す）
+/// Auth0 などは issuer の末尾に `/` を付けて返す
 fn same_issuer(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
-/// 取得したメタデータを確認する。issuer が要求したものと一致しないメタデータは、
-/// 別の認可サーバのものを差し込まれた可能性があるので使わない（RFC 8414 §3.3）
+/// RFC 8414 §3.3: メタデータの issuer は要求した issuer と一致しなければならない
 pub fn validate(metadata: &AuthServerMetadata, auth_server: &str) -> Result<(), String> {
     if !same_issuer(&metadata.issuer, auth_server) {
         return Err(format!(
@@ -203,7 +183,7 @@ pub fn validate(metadata: &AuthServerMetadata, auth_server: &str) -> Result<(), 
     Ok(())
 }
 
-/// issuer と別のオリジンにあるエンドポイント。正当な構成（Google など）もあるので、拒否せず警告に使う
+/// Google などは issuer と別オリジンにエンドポイントを置く（例: `accounts.google.com` と `oauth2.googleapis.com`）
 pub fn cross_origin_endpoints(metadata: &AuthServerMetadata, auth_server: &str) -> Vec<String> {
     let Ok(base) = Url::parse(auth_server) else {
         return Vec::new();
@@ -221,7 +201,6 @@ pub fn cross_origin_endpoints(metadata: &AuthServerMetadata, auth_server: &str) 
     .collect()
 }
 
-/// 候補を順に試し、最初に取得・検証できたメタデータを返す
 pub async fn discover(
     client: &Client,
     auth_server: &str,
@@ -274,7 +253,6 @@ async fn fetch(
     serde_json::from_slice(&body).map_err(|e| format!("not a valid metadata document: {}", e))
 }
 
-/// `source()` をたどって、原因まで含めた 1 行にする（接続拒否などの理由を見せるため）
 fn error_chain(e: &dyn std::error::Error) -> String {
     let mut message = e.to_string();
     let mut source = e.source();
@@ -444,8 +422,6 @@ mod test {
         assert!(!json.contains("null") && !json.contains("jwks_uri"));
     }
 
-    // --- ローカルのモックサーバで、取得の流れを確かめる ---
-
     const TIMEOUT: Duration = Duration::from_secs(5);
 
     #[tokio::test]
@@ -515,7 +491,6 @@ mod test {
 
     #[tokio::test]
     async fn discover_reports_a_connection_failure_with_its_cause() {
-        // 待ち受けていないポート
         let port = {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
@@ -549,13 +524,11 @@ mod test {
     }
 
     proptest! {
-        // どんな文字列を渡しても panic しない
         #[test]
         fn candidate_urls_never_panics(s in "\\PC{0,120}") {
             let _ = candidate_urls(&s);
         }
 
-        // https の issuer なら、候補はすべて同じオリジンの `.well-known` を指し、パスの有無で 2 件か 3 件になる
         #[test]
         fn candidates_stay_on_the_issuer_origin(
             host in "[a-z][a-z0-9]{0,10}(\\.[a-z][a-z0-9]{0,10}){0,2}",

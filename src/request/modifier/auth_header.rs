@@ -7,7 +7,6 @@ use reqwest::header::{HeaderName, HeaderValue};
 use super::RequestModifier;
 use crate::request::RequestError;
 
-/// 認証ヘッダーのテンプレート（"NAME=VALUE"。VALUE の `$token` をアクセストークンに置き換える）
 #[derive(Debug, Clone)]
 pub struct AuthHeaderTemplate {
     name: HeaderName,

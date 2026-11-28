@@ -1,21 +1,15 @@
-//! テスト用の補助。ローカルのモックサーバと、環境のプロキシ設定に左右されない HTTP クライアント。
-
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 use reqwest::Client;
 
-/// 空いているポートで待ち受けを始め、`http://127.0.0.1:<port>` を返す
 pub fn bind() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
     let port = listener.local_addr().expect("local addr").port();
     (listener, format!("http://127.0.0.1:{}", port))
 }
 
-/// 登録した応答を返すモックサーバをバックグラウンドで動かす。
-/// `routes` は (パス, ステータス, 本文)。登録のないパスは 404。
-/// 戻り値は、受け取ったリクエスト（ヘッダーを含む生の文字列）の記録
 pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) -> Arc<Mutex<Vec<String>>> {
     let received = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&received);
@@ -46,7 +40,6 @@ pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) -> Arc<M
     received
 }
 
-/// 環境のプロキシ設定（`HTTP_PROXY` など）に左右されない HTTP クライアント
 pub fn client() -> Client {
     Client::builder()
         .no_proxy()

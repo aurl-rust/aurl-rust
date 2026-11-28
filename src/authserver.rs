@@ -1,18 +1,12 @@
-//! 認可コードフローの Callback を受け取るローカルサーバー。
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
 use log::{debug, warn};
 use reqwest::Url;
 
-/// Callback で受け取った内容
 #[derive(Debug, PartialEq)]
 pub enum Callback {
-    Code {
-        code: String,
-        state: Option<String>,
-    },
-    /// 認可サーバーが error パラメータを返した（例: ユーザーが拒否した）
+    Code { code: String, state: Option<String> },
     Error(String),
 }
 
@@ -26,7 +20,6 @@ impl AuthCodeServer {
         AuthCodeServer { port, path }
     }
 
-    /// Callback のパスへのリクエストが来るまで待つ。別のパス（favicon など）には 404 を返して待ち続ける
     pub fn receive(self) -> Result<Callback, String> {
         let server = TcpListener::bind(("127.0.0.1", self.port))
             .map_err(|e| format!("can not listen on 127.0.0.1:{}: {}", self.port, e))?;
@@ -74,7 +67,6 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     }
 }
 
-// "GET /callback?code=...&state=... HTTP/1.1" を解析する。期待するパスへの GET でなければ None
 fn parse_request_line(line: &str, expected_path: &str) -> Option<Callback> {
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next()?, parts.next()?);
@@ -109,13 +101,11 @@ mod test {
     use reqwest::Url;
 
     proptest! {
-        // どんなリクエスト行でも panic しない（ブラウザ以外からも接続されうる）
         #[test]
         fn any_request_line_never_panics(line in "\\PC{0,200}", path in "/\\PC{0,20}") {
             let _ = parse_request_line(&line, &path);
         }
 
-        // code と state は、どんな文字を含んでもエンコード前の値に戻る
         #[test]
         fn code_and_state_round_trip(code in "\\PC{0,40}", state in prop::option::of("\\PC{0,40}")) {
             let mut url = Url::parse("http://localhost/callback").unwrap();

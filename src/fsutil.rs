@@ -1,16 +1,8 @@
-//! ファイル書き込みの共通処理。
-
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::time::SystemTime;
 
-/// 同じディレクトリの一時ファイルに書いてから `rename` する。途中で止まっても、壊れたファイルは残らない。
-/// 所有者だけが読み書きできる権限（0600）で作る（シークレットやトークンを含みうるため）。
-///
-/// - 一時ファイルの名前は推測できないようにし、すでにあれば失敗する（`create_new`）。共有ディレクトリで
-///   シンボリックリンクや既存ファイルを踏まないため。
-/// - `file` がシンボリックリンクなら、リンク先を更新する（dotfiles で管理しているプロファイルがリンクのまま残る）。
 pub fn write_private_atomic(file: &Path, text: &str) -> Result<(), String> {
     let describe = |what: &str, path: &Path, e: std::io::Error| {
         format!("can not {} {}: {}", what, path.display(), e)
@@ -22,6 +14,7 @@ pub fn write_private_atomic(file: &Path, text: &str) -> Result<(), String> {
         .ok_or_else(missing_parent)?;
     fs::create_dir_all(dir).map_err(|e| describe("create", dir, e))?;
 
+    // rename(2) は newpath のシンボリックリンクをたどらずに置き換えるので、リンク先に書く
     let target = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let dir = target.parent().ok_or_else(missing_parent)?;
     let nonce = SystemTime::now()

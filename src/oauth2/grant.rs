@@ -19,8 +19,6 @@ impl OAuth2Config {
         timeout: Duration,
         callback_port: Option<u16>,
     ) -> Result<AccessToken, AccessTokenError> {
-        // シークレットは、トークンを取りに行くこの時点で初めて解決する（キャッシュが有効なら呼ばれない）。
-        // ブラウザを開く前に解決して、参照が壊れていれば先に失敗させる
         let client_secret = self
             .client_secret
             .as_ref()
@@ -68,7 +66,6 @@ impl OAuth2Config {
             )
     }
 
-    // 認可コードフロー（PKCE）: ブラウザで認可 → Callback で code を受け取る → トークンリクエストを作る
     fn authorization_code_request(
         &self,
         http: &Client,
@@ -77,14 +74,11 @@ impl OAuth2Config {
         redirect: &str,
         callback_port: Option<u16>,
     ) -> Result<RequestBuilder, AccessTokenError> {
-        // redirect URL（--callback-port 指定時はポートを差し替えたもの）から待ち受けるポートとパスを決める。
-        // 認可リクエスト・トークンリクエストにも同じ URL を使う
         let redirect = callback_redirect(redirect, callback_port)?;
         let (port, path) = callback_addr(&redirect)?;
         let pkce = Pkce::generate();
         let state = random_state();
 
-        // 1. 認可リクエストの URL を作り、ブラウザで開く
         let url = authorization_url(
             auth_endpoint,
             &self.client_id,
@@ -98,13 +92,11 @@ impl OAuth2Config {
             warn!("can not open browser ({}). open the URL above manually.", e);
         }
 
-        // 2. Callback で認可コードを受け取り、state を照合する
         let callback = AuthCodeServer::new(port, path)
             .receive()
             .map_err(AccessTokenError::AuthorizationFailed)?;
         let code = verify_callback(callback, &state)?;
 
-        // 3. 認可コードをトークンエンドポイントへ送る
         Ok(self
             .token_request(http, client_secret)
             .header("content-type", "application/x-www-form-urlencoded")
@@ -139,7 +131,7 @@ fn authorization_url(
     Ok(url)
 }
 
-// Callback の state が認可リクエストで送ったものと一致するかを確かめる（CSRF 対策, RFC 6749 10.12）
+// RFC 6749 §10.12: state を照合して CSRF を防ぐ
 fn verify_callback(callback: Callback, expected_state: &str) -> Result<String, AccessTokenError> {
     match callback {
         Callback::Error(e) => Err(AccessTokenError::AuthorizationFailed(e)),
@@ -155,7 +147,6 @@ fn verify_callback(callback: Callback, expected_state: &str) -> Result<String, A
     }
 }
 
-// redirect URL を解析し、--callback-port が指定されていればポートを差し替える
 fn callback_redirect(redirect: &str, port: Option<u16>) -> Result<Url, AccessTokenError> {
     let mut url = Url::parse(redirect)
         .map_err(|e| AccessTokenError::InvalidConfig(format!("redirect: {}", e)))?;
@@ -167,8 +158,6 @@ fn callback_redirect(redirect: &str, port: Option<u16>) -> Result<Url, AccessTok
     Ok(url)
 }
 
-// redirect URL から Callback サーバーの (ポート, パス) を取り出す。
-// ポート省略時はスキームの既定ポート（http: 80 / https: 443）
 fn callback_addr(redirect: &Url) -> Result<(u16, String), AccessTokenError> {
     let port = redirect
         .port_or_known_default()
@@ -214,7 +203,7 @@ mod test {
             .unwrap();
         assert_eq!(token.access_token, "tok");
         let requests = received.lock().unwrap();
-        // base64("abc:s3cret")。ヘッダー名は小文字で送られ、値は大文字小文字を区別する
+        // hyper は HTTP/1 のヘッダー名を小文字で書く（hyper src/proto/h1/role.rs `write_headers`）
         assert!(
             requests[0].contains("authorization: Basic YWJjOnMzY3JldA=="),
             "{}",
@@ -226,7 +215,6 @@ mod test {
     async fn an_unresolvable_secret_fails_before_any_request_is_sent() {
         let (listener, base) = bind();
         let received = serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
-        // この名前の環境変数は設定されていない
         let config = client_credentials(
             &format!("{}/token", base),
             Some(SecretRef::Env(

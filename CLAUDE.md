@@ -101,6 +101,17 @@ src/
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 - Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 22 HTTP >= 400). Do not use `unwrap()`/`expect()` outside tests
 
+## Comments
+
+A comment is the last resort. Say what the code does with names and types, why with structure, tests, and this file, and a constraint with a type, a test, a lint, or a CI check.
+
+- Do not write comments that narrate the code, restate a name or a type, or explain a design decision. Rename, split, encode it in a type or a test, or put it in this file or the PR description.
+- Keep a comment only for a constraint that comes from outside the code and that we cannot change or check in code: a quirk of a dependency, a platform or a protocol. Name the constraint and where to check it (an RFC section, an issue link).
+- Do not leave commented-out code, TODO notes, or comments about the change that introduced the line.
+- A comment that says "do not change this" is a missing check. Encode the rule and delete the comment. If that is not possible, keep the comment and say so in the PR.
+- Exceptions this file requires: the option-mapping table at the top of `settings.rs`, and the reason for each `kani::assume` / `any_where` (see Formal verification).
+- Run `pstack:no-comments` before opening a PR. Claude Review checks this too.
+
 ## Runtime Configuration
 
 Each profile is one TOML file, `~/.config/aurl/profiles/<name>.toml` (`$XDG_CONFIG_HOME/aurl/profiles/` or `AURL_CONFIG_DIR/profiles/` when set). Create it with `aurl init --auth-server <URL> --client-id <ID> -p <name>`, or write it by hand:
@@ -180,7 +191,7 @@ Project settings live in `.claude/settings.json`:
 | Design review / refactoring request | `refactor-planner` (project skill) first; inside each step `pstack:architect`, `pstack:blast-radius` | bug fixes before structural changes, one step per PR, end-to-end check with the rebuilt binary against a mock server |
 | Bug with known reproduction | `pstack:tdd` | the failing test must fail before the fix (verify it) |
 | Multi-file feature / unknown cause | `pstack:poteto-mode` | options go through `Settings::resolve`; no `unwrap()`/`expect()` outside tests |
-| Before opening a PR | `pstack:deslop`, `pstack:thermos` | `cargo fmt --check && cargo clippy -- -D warnings && cargo test --verbose` (+ `cargo kani` if a harness area changed) |
+| Before opening a PR | `pstack:deslop`, `pstack:no-comments`, `pstack:thermos` | `cargo fmt --check && cargo clippy -- -D warnings && cargo test --verbose` (+ `cargo kani` if a harness area changed) |
 | PR text, commit messages | `pstack:technical-writing`, `pstack:unslop` | titles, descriptions and comments on GitHub in Japanese |
 | Review threads on a PR | **not** `pstack:babysit` / `pstack:get-pr-comments`; Review Address (CI) handles threads, `github-review-ops` for manual work | reply A/B/C, never resolve a thread without a reply, `needs-human` for judgement calls |
 | Red CI / merge conflict on your own branch | `pstack:fix-ci`, `pstack:fix-merge-conflicts` | no force push, never skip or weaken a test or check |

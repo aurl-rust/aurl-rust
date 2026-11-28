@@ -1,7 +1,6 @@
 use crate::profile::{ProfileData, ProfileError};
 use crate::secret::SecretRef;
 
-/// プロファイル 1 件分の OAuth2 設定。グラントごとに必要な項目は `Grant` が持つ。
 #[derive(Debug, Clone)]
 pub struct OAuth2Config {
     pub grant: Grant,
@@ -27,7 +26,6 @@ pub enum Grant {
     },
 }
 
-/// プロファイルの `grant_type` に書ける grant。名前の解釈はここだけで行う
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GrantType {
     AuthorizationCode,
@@ -36,7 +34,6 @@ pub enum GrantType {
 }
 
 impl GrantType {
-    /// プロファイルに書く正式な名前
     pub fn as_str(self) -> &'static str {
         match self {
             GrantType::AuthorizationCode => "authorization_code",
@@ -45,7 +42,6 @@ impl GrantType {
         }
     }
 
-    /// 正式な名前と、短い別名（`auth`、`client`）から
     pub fn parse(value: &str) -> Option<GrantType> {
         match value {
             "authorization_code" | "auth" => Some(GrantType::AuthorizationCode),
@@ -56,15 +52,12 @@ impl GrantType {
     }
 }
 
-/// 認可サーバのメタデータから得たエンドポイント。プロファイルに明示した値のほうが優先される
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Endpoints {
     pub token: Option<String>,
     pub authorization: Option<String>,
 }
 
-/// `from_profile` が、プロファイルに書かれていないエンドポイントを認可サーバのメタデータから
-/// 補う必要があるか。必要な組み合わせは `from_profile` と同じで、ここ 1 か所に持つ
 pub fn needs_discovery(data: &ProfileData) -> bool {
     let needs_authorization_endpoint = data.grant_type.as_deref().and_then(GrantType::parse)
         == Some(GrantType::AuthorizationCode)
@@ -74,8 +67,6 @@ pub fn needs_discovery(data: &ProfileData) -> bool {
 }
 
 impl OAuth2Config {
-    /// プロファイルの値とエンドポイントから組み立てる。
-    /// grant_type ごとに必要な項目が欠けていればエラーにする。
     pub fn from_profile(
         data: &ProfileData,
         discovered: &Endpoints,
@@ -254,15 +245,11 @@ mod test {
     fn discovery_is_needed_exactly_when_from_profile_would_use_it() {
         let needs = |toml: &str| needs_discovery(&ProfileData::parse(toml).unwrap());
         let server = "auth_server = \"https://idp\"\n";
-        // auth_server がなければ、引く先がない
         assert!(!needs("grant_type = \"client\""));
-        // トークンエンドポイントがなければ、どの grant でも必要
         assert!(needs(&format!("{server}grant_type = \"client\"")));
-        // トークンエンドポイントを明示すれば、認可コード以外は不要
         let token = "auth_server_token_endpoint = \"https://own/token\"\n";
         assert!(!needs(&format!("{server}{token}grant_type = \"client\"")));
         assert!(!needs(&format!("{server}{token}grant_type = \"password\"")));
-        // 認可コードは、認可エンドポイントも明示しない限り必要
         assert!(needs(&format!("{server}{token}grant_type = \"auth\"")));
         let both = format!(
             "{server}{token}auth_server_auth_endpoint = \"https://own/authorize\"\ngrant_type = \"auth\"\n"

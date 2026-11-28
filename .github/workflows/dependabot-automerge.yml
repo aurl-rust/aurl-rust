@@ -32,7 +32,7 @@ jobs:
         if: steps.meta.outputs.update-type == 'version-update:semver-major'
         run: |
           gh pr edit "$PR_URL" --add-label needs-human
-          gh pr comment "$PR_URL" --body "メジャーバージョンの更新のため自動マージしません。Copilot のレビュー結果を確認のうえ、人が判断してマージしてください。"
+          gh pr comment "$PR_URL" --body "メジャーバージョンの更新のため自動マージしません。Claude のレビュー結果を確認のうえ、人が判断してマージしてください。"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

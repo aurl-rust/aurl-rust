@@ -1,10 +1,11 @@
 # レビューと自動マージのフロー
 
-すべての PR は「CI」「GitHub Copilot のレビュー」「レビューコメントへの対応」「承認 1 件」を通ってからマージされます。
+すべての PR は「CI」「Claude のレビュー」「レビューコメントへの対応」「承認 1 件」を通ってからマージされます。
+レビューは Claude（`CLAUDE_CODE_OAUTH_TOKEN` のプラン内）で行い、GitHub Copilot の従量課金は使いません。
 
 | PR の種類 | 承認するのは | マージ |
 |---|---|---|
-| Dependabot の patch / minor（依存ファイルだけの変更） | Copilot（問題なしと判断した場合） | 条件がそろえば自動 |
+| Dependabot の patch / minor（依存ファイルだけの変更） | github-actions（Claude の判定が approve の場合） | 条件がそろえば自動 |
 | Dependabot の major | 人 | 人が判断 |
 | それ以外のコード変更（`automerge` ラベルあり） | 人 | 承認すれば、条件がそろった時点で自動 |
 | それ以外のコード変更（ラベルなし） | 人 | 人が承認後にマージ |
@@ -14,13 +15,15 @@
 ```
 PR 作成
  ├─ Test (test.yml)              … fmt --check / clippy / test（Rust 1.60.0）
- ├─ GitHub Copilot レビュー       … ルールセットで自動依頼。指示は .github/copilot-instructions.md
- │    └─ Review Address (Claude) … レビュー投稿をきっかけに、未解決スレッドを 1 件ずつ処理
- │         A. 対応   … 修正を push →「対応しました（SHA）: …」と返信 → 解決
- │         B. 見送り … 「見送ります: 理由」と返信 → 解決
- │         C. 要判断 … 「人の判断が必要です: …」と返信、needs-human ラベル（未解決のまま）
- ├─ Review Threads               … Copilot のレビュー済み ＋ 全スレッドに返信があるかを検査
- ├─ 承認                          … 依存ファイルだけの PR は Copilot の承認が有効、それ以外は人の承認が必要
+ ├─ Claude Review                … PR 作成・再オープン・Ready 時にレビューを 1 件投稿。指示は .github/review-instructions.md
+ │    │                            総評に <!-- claude-review verdict=approve|changes --> の判定を入れる
+ │    ├─ Review Address (Claude) … レビュー投稿をきっかけに、未解決スレッドを 1 件ずつ処理
+ │    │    A. 対応   … 修正を push →「対応しました（SHA）: …」と返信 → 解決
+ │    │    B. 見送り … 「見送ります: 理由」と返信 → 解決
+ │    │    C. 要判断 … 「人の判断が必要です: …」と返信、needs-human ラベル（未解決のまま）
+ │    └─ Dependabot Approve      … Dependabot の依存ファイルだけの PR で判定が approve なら github-actions が承認
+ ├─ Review Threads               … Claude のレビュー済み ＋ 全スレッドに返信があるかを検査
+ ├─ 承認                          … Dependabot の依存更新は Dependabot Approve、それ以外は人の承認が必要
  ├─ Dependabot Auto-merge        … Dependabot の patch/minor に自動マージを予約（major は needs-human）
  └─ Label Auto-merge             … `automerge` ラベルを付けた PR に自動マージを予約（外すと取り消し）
        ↓
@@ -29,58 +32,52 @@ PR 作成
 
 - 人がレビューを投稿した場合も Review Address が動き、同じ A / B / C のルールで処理します。
 - C（要判断）のスレッドは未解決のまま残るため、人が判断して解決するまでマージされません。
-- Copilot はレビューの総評で「承認してよいか」を判断します。承認しなかった場合は、Dependabot の PR でも自動マージされず人の判断待ちになります。
-- Copilot の承認が数えられるのは、変更ファイルがすべて依存ファイル（`Cargo.toml` / `Cargo.lock` / `.github/workflows/*.yml`）の PR だけです。
-  Copilot は PR 側のブランチの指示ファイル（`copilot-instructions.md`）を読むため、指示ファイルを書き換える PR で承認を誘導されないよう、この制限をかけています。
+- Claude Review は push のたびには再レビューしません（修正 push のたびに指摘が繰り返され、対応の往復が止まらなくなるため）。
+  再レビューさせたいときは PR に `re-review` ラベルを付けます（実行後に自動で外れます）。
+- Claude Review はベースブランチ側の `review-instructions.md` を読みます。PR 側で指示ファイルを書き換えても判定は誘導できません。
+- Dependabot Approve は `workflow_run` で動くため、常にデフォルトブランチ側の定義が使われます。
+  承認するのは次をすべて満たす場合だけです。PR 側でワークフローを書き換えて自分の PR を承認させることはできません。
+  - 作成者が `dependabot[bot]`
+  - 変更ファイルがすべて `Cargo.toml` / `Cargo.lock` / `.github/workflows/*.yml`
+  - `needs-human` ラベルがない
+  - 最新コミットに対する Claude のレビューの判定が `approve`（[must] / [should] の指摘なし）
 - Dependabot の PR では Claude はコードを変更しません。修正が要る指摘は C になります。
-- フォークからの PR では Review Address と Label Auto-merge は動きません。
+- フォークからの PR では Claude Review・Review Address・Label Auto-merge は動きません。
 - 通常の PR を自動でマージさせたいときは、作成時か途中で `automerge` ラベルを付けます。人の承認は引き続き必要です。
 
 ## 初回だけ必要な設定（リポジトリ管理者）
 
-1. **シークレット**: `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` で発行）を Settings → Secrets and variables → **Actions** に登録する
+1. **シークレット**: `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` で発行）を Settings → Secrets and variables に登録する
+   - **Actions** と **Dependabot** の両方に同じ値を登録する（Dependabot の PR で動くワークフローには Dependabot 側のシークレットしか渡らないため）
    - API キーを使う場合は、ワークフローの `claude_code_oauth_token` を `anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}` に置き換える
 2. **自動マージの許可**: Settings → General → Pull Requests → **Allow auto-merge** をオン
-3. **ルールセット**: Settings → Rules → Rulesets で `main` 向けに作成
+3. **Actions による承認の許可**: Settings → Actions → General → Workflow permissions →
+   **Allow GitHub Actions to create and approve pull requests** をオン（Dependabot Approve に必要）
+4. **ルールセット**: Settings → Rules → Rulesets で `main` 向けに作成
    - Require a pull request before merging
      - **Required approvals: 1**
      - **Dismiss stale pull request approvals when new commits are pushed** をオン（Claude の修正 push 後の最終状態を人が承認するため）
    - **Require conversation resolution before merging**
-   - **Copilot による自動レビュー依頼**（"Automatically request Copilot code review"）をオン
-     - **Review new pushes はオフ**にする。オンにすると Claude の修正 push のたびに再レビューされ、
-       Copilot は解決済みの指摘を繰り返すことがある（公式ドキュメントに記載）ため、対応の往復が止まらなくなる
-     - Review draft pull requests は任意
    - Require status checks to pass（必須にするチェック）:
      - `build (x86_64-apple-darwin)` / `build (aarch64-apple-darwin)` / `build (x86_64-pc-windows-gnu)`
      - `review-threads`
-4. **ラベル**: `needs-human`・`dependencies`・`automerge` を作成しておく
-5. **GitHub Copilot コードレビュー**を Organization（aurl-rust）で使えるようにする
-   - Organization の Copilot ポリシーでコードレビューを有効にする
-   - **Dependabot など Bot が作った PR のレビュー費用は Organization に直接請求される**ため、
-     Organization で AI クレジットの従量課金（AI credits paid usage）を有効にしておく。無効だと Dependabot の PR がレビューされない
-   - 費用の目安（1 レビューあたり、公式の平均値）: Lite 約 $0.25 / Balanced 約 $1.50（既定）/ Max 約 $10。
-     Settings → Copilot → Code review の "Review effort level" で選べる。この規模のリポジトリなら Lite か Balanced で十分
-6. **Copilot の承認（Auto-approval）**: Settings → Copilot → Code review → "Auto-approval"
-   - 先に Organization の Settings → Copilot → Code review → "Approvals" で、このリポジトリでの承認を許可する
-     （"Let repositories decide" か "Enable for selected repositories"）。Enterprise に属している場合は Enterprise 側の許可も必要（既定は無効）
-   - **Allow Copilot to approve pull requests** をオン
-   - **Allow Copilot approvals to count toward merge requirements** をオン
-   - **File paths** に次の 3 行を入れる（すべての変更ファイルが一致する PR だけ、Copilot の承認が数えられる）
-     ```
-     Cargo.toml
-     Cargo.lock
-     .github/workflows/*.yml
-     ```
-7. **Claude GitHub App** がこのリポジトリにインストールされていること
+5. **ラベル**: `needs-human`・`dependencies`・`automerge`・`re-review` を作成しておく
+6. **Claude GitHub App** がこのリポジトリにインストールされていること
 
-ルールセットがないと、`gh pr merge --auto` はチェックを待たずにマージしたり、失敗したりします。必ず 3 を先に設定してください。
+ルールセットがないと、`gh pr merge --auto` はチェックを待たずにマージしたり、失敗したりします。必ず 4 を先に設定してください。
 
-## 補足
-- Copilot の承認は、承認後に新しいコミットが push されると取り消されます。Dependabot の PR では Claude はコードを変更しないため、取り消されません。
-- Copilot は自分のコメントへの返信を読みません。Claude の返信は人が経緯を追うための記録です。
-- Copilot に手動で再レビューさせたいときは `gh pr edit <番号> --add-reviewer @copilot`。
+## Copilot レビューから移行するとき
+
+以前の構成（GitHub Copilot のレビューと承認）から切り替える場合は、次の設定を外します。外さないと Copilot のレビューが課金され続けます。
+
+- ルールセットの **Automatically request Copilot code review** をオフ
+- Settings → Copilot → Code review → Auto-approval の **Allow Copilot to approve pull requests** をオフ
+- Organization の AI クレジットの従量課金（Copilot のレビュー用に有効にしていた場合）を見直す
 
 ## 運用開始後に確認すること
-- Copilot のレビューで Review Address が起動するか。起動しない場合は、ワークフローの `if:` と `allowed_bots` の Copilot のログイン名を実際の表記に合わせます（ログイン名は公式ドキュメントで確認できませんでした）。
-- Dependabot の PR にレビューが付かない場合は、5 の従量課金の設定を確認します。付かない間は Review Threads が失敗したままで、マージはされません。
-- Dependabot の PR が承認待ちで止まる場合は、Copilot のレビューの総評（承認判断）を確認します。6 の Organization 側の許可が漏れていることもあります。
+- Claude Review のレビューで Review Address が起動するか。起動しない場合は、レビュー投稿者のログイン名（`claude[bot]` を想定）を
+  Actions のログで確認し、`review-address.yml` の `if:` と `allowed_bots`、`check-review-threads.sh`・`dependabot-approve.yml` の
+  `claude` の判定を実際の表記に合わせます。
+- Dependabot の PR に Claude Review が付かない場合は、1 の Dependabot シークレットを確認します。付かない間は Review Threads が失敗したままで、マージはされません。
+- Dependabot の PR が承認待ちで止まる場合は、Dependabot Approve のログ（どの条件で止まったか）と、3 の設定を確認します。
+- github-actions の承認がルールセットの承認 1 件として数えられているか、最初の Dependabot の PR で確認します。

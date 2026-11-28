@@ -1,6 +1,6 @@
-use log::{error, debug};
-use std::io::{self, BufRead};
+use log::{debug, error};
 use std::io::Write;
+use std::io::{self, BufRead};
 use std::net::TcpListener;
 
 mod path_util {
@@ -8,7 +8,7 @@ mod path_util {
     use regex::Regex;
 
     lazy_static! {
-        pub static ref PATH_REGEX: Regex = Regex::new(".*?code=(?P<code>.+)&").unwrap();
+        pub static ref PATH_REGEX: Regex = Regex::new(".*?code=(?P<code>[^& ]+)").unwrap();
     }
 
     pub fn split_auth_code(first_line: &str) -> Result<&str, &str> {
@@ -56,12 +56,13 @@ impl AuthCodeServer {
                         Ok(code) => {
                             let stream = stream.get_mut();
                             writeln!(stream, "HTTP/1.1 200 OK").unwrap();
-                            writeln!(stream, "Content-Type: text/plain; charset=UTF-8").unwrap();
+                            writeln!(stream, "Content-Type: text/plain; charset=UTF-8\r\n")
+                                .unwrap();
                             writeln!(stream, "auth_code={}", code).unwrap();
 
                             debug!("get auth code: {}", code);
                             return Ok(code.to_string());
-                        },
+                        }
                         Err(err) => error!("{}", err),
                     }
                 }
@@ -88,6 +89,17 @@ mod test {
                 assert_eq!(code, "ZZZZ-XXXX-CCCC")
             }
             None => panic!("test failed"),
+        }
+    }
+
+    #[test]
+    fn test_regex_path_code_at_end() {
+        match path_util::PATH_REGEX.captures("?state=hogehoge&code=ZZZZ-XXXX-CCCC") {
+            Some(path) => {
+                let code = path.name("code").unwrap().as_str();
+                assert_eq!(code, "ZZZZ-XXXX-CCCC")
+            }
+            None => panic!("test failed: code at end of query string not matched"),
         }
     }
 }

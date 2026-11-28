@@ -98,7 +98,7 @@ src/
 - A profile stores `auth_server` (the issuer) instead of endpoints; endpoints come from the cached metadata (fetched on a cache miss). Explicit `auth_server_*_endpoint` keys win. `aurl init` re-run on an existing profile changes only the keys you pass (`ProfileStore::update` keeps comments and untouched keys)
 - Secrets (`client_secret`, `password`) are `SecretRef`s resolved just before a token request, never at profile load, so a valid cached token needs no secret. Resolved values use `Secret`, whose `Debug` is redacted. New sources (external commands, keychain) are added as new `SecretRef` variants with the same table syntax (#105)
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
-- OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests)
+- OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). The file also holds a fingerprint of the profile (`oauth2::config::fingerprint`: auth_server, explicit token endpoint, client_id, username, grant, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 - Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 22 HTTP >= 400). Do not use `unwrap()`/`expect()` outside tests
 

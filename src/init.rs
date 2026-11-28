@@ -61,15 +61,22 @@ impl GrantChoice {
     }
 }
 
+fn warn_without_pkce(grant: GrantType, metadata: &AuthServerMetadata, warnings: &mut Vec<String>) {
+    if grant == GrantType::AuthorizationCode && !metadata.supports_pkce_s256() {
+        warnings.push(
+            "the server does not list S256 in code_challenge_methods_supported, but aurl always uses PKCE (S256); the login may fail"
+                .to_string(),
+        );
+    }
+}
+
 fn choose_grant(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
     existing: Option<&ProfileData>,
     warnings: &mut Vec<String>,
 ) -> Result<GrantChoice, InitError> {
-    let existing_grant = existing
-        .and_then(|e| e.grant_type.as_deref())
-        .and_then(GrantType::parse);
+    let existing_grant = existing.and_then(|e| e.grant_type.as_deref());
     match (settings.grant, existing_grant) {
         (Some(grant), _) => {
             if !metadata.supports_grant(grant.as_str()) {
@@ -79,15 +86,26 @@ fn choose_grant(
                     list(&metadata.grant_types_supported)
                 )));
             }
-            if grant == GrantType::AuthorizationCode && !metadata.supports_pkce_s256() {
-                warnings.push(
-                    "the server does not list S256 in code_challenge_methods_supported, but aurl always uses PKCE (S256); the login may fail"
-                        .to_string(),
-                );
-            }
+            warn_without_pkce(grant, metadata, warnings);
             Ok(GrantChoice::Write(grant))
         }
-        (None, Some(grant)) => Ok(GrantChoice::Keep(grant)),
+        (None, Some(raw)) => {
+            let grant = GrantType::parse(raw).ok_or_else(|| {
+                invalid(format!(
+                    "the grant_type `{}` in the profile is not authorization_code, client_credentials or password. Replace it with --grant",
+                    raw
+                ))
+            })?;
+            if !metadata.supports_grant(grant.as_str()) {
+                warnings.push(format!(
+                    "the server does not list {} in grant_types_supported (supported: {}); the profile keeps it",
+                    grant.as_str(),
+                    list(&metadata.grant_types_supported)
+                ));
+            }
+            warn_without_pkce(grant, metadata, warnings);
+            Ok(GrantChoice::Keep(grant))
+        }
         (None, None) => {
             if metadata.supports_grant("authorization_code") && metadata.supports_pkce_s256() {
                 Ok(GrantChoice::Write(GrantType::AuthorizationCode))
@@ -515,6 +533,70 @@ mod test {
             ProfileKey::ClientSecret,
             SecretRef::Env("X".into())
         )));
+    }
+
+    fn existing_with_grant(grant: &str) -> ProfileData {
+        ProfileData::parse(&format!(
+            "grant_type = \"{}\"\nclient_id = \"keep\"\nscopes = \"s\"\nredirect = \"r\"\n",
+            grant
+        ))
+        .unwrap()
+    }
+
+    fn rerun_settings() -> InitSettings {
+        let mut s = settings();
+        s.client_id = None;
+        s
+    }
+
+    #[test]
+    fn an_inherited_grant_the_server_does_not_list_is_a_warning_and_is_kept() {
+        let mut m = metadata();
+        m.grant_types_supported = Some(vec!["authorization_code".to_string()]);
+        let p = plan_ok(
+            &rerun_settings(),
+            &m,
+            Some(&existing_with_grant("client_credentials")),
+        );
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.contains("client_credentials") && w.contains("keeps it"))
+        );
+        assert!(!p.changes.iter().any(|c| c.key == ProfileKey::GrantType));
+    }
+
+    #[test]
+    fn an_inherited_authorization_code_grant_without_pkce_is_a_warning() {
+        let mut m = metadata();
+        m.code_challenge_methods_supported = None;
+        let p = plan_ok(
+            &rerun_settings(),
+            &m,
+            Some(&existing_with_grant("authorization_code")),
+        );
+        assert!(p.warnings.iter().any(|w| w.contains("S256")));
+        let ok = plan_ok(
+            &rerun_settings(),
+            &metadata(),
+            Some(&existing_with_grant("auth")),
+        );
+        assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+    }
+
+    #[test]
+    fn an_unreadable_grant_type_in_the_profile_is_an_error_unless_replaced() {
+        let existing = existing_with_grant("implicit");
+        let message = plan_err(&rerun_settings(), &metadata(), Some(&existing));
+        assert!(message.contains("`implicit`") && message.contains("--grant"));
+
+        let mut replace = rerun_settings();
+        replace.grant = Some(GrantType::AuthorizationCode);
+        let p = plan_ok(&replace, &metadata(), Some(&existing));
+        assert!(
+            p.changes
+                .contains(&Change::set(ProfileKey::GrantType, "authorization_code"))
+        );
     }
 
     #[test]

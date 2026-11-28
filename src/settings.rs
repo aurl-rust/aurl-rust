@@ -248,6 +248,7 @@ mod test {
             default_content_type: None,
             default_user_agent: None,
             default_auth_header_template: None,
+            fingerprint: String::new(),
         }
     }
 

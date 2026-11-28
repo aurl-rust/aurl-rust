@@ -1,3 +1,4 @@
+use crate::digest::sha256_hex;
 use crate::profile::{ProfileData, ProfileError};
 use crate::secret::SecretRef;
 
@@ -11,6 +12,7 @@ pub struct OAuth2Config {
     pub default_content_type: Option<String>,
     pub default_user_agent: Option<String>,
     pub default_auth_header_template: Option<String>,
+    pub fingerprint: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +58,25 @@ impl GrantType {
 pub struct Endpoints {
     pub token: Option<String>,
     pub authorization: Option<String>,
+}
+
+pub fn fingerprint(data: &ProfileData) -> String {
+    let grant = data
+        .grant_type
+        .as_deref()
+        .and_then(GrantType::parse)
+        .map(GrantType::as_str)
+        .unwrap_or_default();
+    sha256_hex(&[
+        data.auth_server.as_deref().unwrap_or_default(),
+        data.auth_server_token_endpoint
+            .as_deref()
+            .unwrap_or_default(),
+        data.client_id.as_deref().unwrap_or_default(),
+        data.username.as_deref().unwrap_or_default(),
+        grant,
+        data.scopes.as_deref().unwrap_or_default(),
+    ])
 }
 
 pub fn needs_discovery(data: &ProfileData) -> bool {
@@ -106,6 +127,7 @@ impl OAuth2Config {
             default_content_type: data.default_content_type.clone(),
             default_user_agent: data.default_user_agent.clone(),
             default_auth_header_template: data.default_auth_header_template.clone(),
+            fingerprint: fingerprint(data),
         })
     }
 }
@@ -255,5 +277,70 @@ mod test {
             "{server}{token}auth_server_auth_endpoint = \"https://own/authorize\"\ngrant_type = \"auth\"\n"
         );
         assert!(!needs(&both));
+    }
+
+    fn fingerprint_with(changes: &[(&str, &str)]) -> String {
+        let mut fields = vec![
+            ("grant_type", "client_credentials"),
+            ("auth_server", "https://idp"),
+            ("client_id", "cid"),
+            ("scopes", "read"),
+        ];
+        for (key, value) in changes {
+            match fields.iter_mut().find(|(k, _)| k == key) {
+                Some(field) => field.1 = value,
+                None => fields.push((key, value)),
+            }
+        }
+        let toml: String = fields
+            .iter()
+            .map(|(k, v)| format!("{} = {:?}\n", k, v))
+            .collect();
+        let discovered = Endpoints {
+            token: Some("https://discovered/token".to_string()),
+            authorization: Some("https://discovered/authorize".to_string()),
+        };
+        load(&toml, &discovered).unwrap().fingerprint
+    }
+
+    #[test]
+    fn the_fingerprint_follows_what_identifies_the_token_and_nothing_else() {
+        let reference = fingerprint_with(&[]);
+        let identity_changes: [&[(&str, &str)]; 5] = [
+            &[("auth_server", "https://other")],
+            &[("auth_server_token_endpoint", "https://own/token")],
+            &[("client_id", "other")],
+            &[("scopes", "read write")],
+            &[
+                ("grant_type", "password"),
+                ("username", "u"),
+                ("password", "p"),
+            ],
+        ];
+        for changes in identity_changes {
+            assert_ne!(fingerprint_with(changes), reference, "{:?}", changes);
+        }
+
+        let unrelated: [&[(&str, &str)]; 3] = [
+            &[("client_secret", "s3cret")],
+            &[("default_content_type", "application/json")],
+            &[("redirect", "http://localhost/cb")],
+        ];
+        for changes in unrelated {
+            assert_eq!(fingerprint_with(changes), reference, "{:?}", changes);
+        }
+        assert_eq!(fingerprint_with(&[("grant_type", "client")]), reference);
+    }
+
+    #[test]
+    fn the_password_grants_user_is_part_of_the_fingerprint() {
+        let with_user = |user: &'static str| {
+            fingerprint_with(&[
+                ("grant_type", "password"),
+                ("username", user),
+                ("password", "p"),
+            ])
+        };
+        assert_ne!(with_user("alice"), with_user("bob"));
     }
 }

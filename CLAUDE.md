@@ -49,7 +49,7 @@ Use Kani for pure logic over integers/enums (time, counters, state decisions). K
 
 ### Property tests (proptest)
 
-`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirects are never followed to another origin (`request/cors.rs`, `should_follow`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), `-H` beats profile defaults regardless of header-name case (`settings.rs`), discovery URL candidates never panic and stay on the issuer's origin (`discovery.rs`), profile names never escape the profiles directory (`profile.rs`), and `expires_in` is read the same from a number or its string while other values are errors (`oauth2/token.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
+`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirects are never followed to another origin (`request/cors.rs`, `should_follow`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), `-H` beats profile defaults regardless of header-name case (`settings.rs`), discovery URL candidates never panic and stay on the issuer's origin (`discovery.rs`), profile names never escape the profiles directory (`profile.rs`), redacted URLs keep no userinfo, query value or fragment (`redact.rs`), and `expires_in` is read the same from a number or its string while other values are errors (`oauth2/token.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
 
 ## Architecture
 
@@ -63,7 +63,8 @@ src/
 ├── fsutil.rs         # `write_private_atomic` (temp file + rename) and `create_private_new` (fails if the file exists, even under concurrent runs; best-effort on filesystems without hard links); both mode 0600
 ├── profile.rs        # `ProfileStore`: one TOML file per profile; typed reads (`ProfileData`) and key-level updates that keep comments (`toml_edit`)
 ├── digest.rs         # `sha256_hex`: hex SHA-256 of NUL-separated parts (token fingerprint; metadata cache file names, where a single part is the plain SHA-256)
-├── error_chain.rs    # `with_causes`: error text including its causes (reqwest's Display omits them); shared by request, oauth2 and discovery
+├── error_chain.rs    # `with_causes`: error text including its causes (reqwest's Display omits them); `HttpError`: a `reqwest::Error` whose URL is redacted. Shared by request, oauth2 and discovery
+├── redact.rs         # What may appear in logs and errors: `is_sensitive_header`, `redact_url`, `RedactedHeaders` and the helpers for hand-written `Debug`
 ├── secret.rs         # `SecretRef` (literal or `{ env = "NAME" }`) and the redacting `Secret`; resolved only when a token is requested
 ├── discovery.rs      # RFC 8414 / OIDC metadata: candidate URLs, fetch, validation. Standalone (no oauth2/profile dependency) so MCP authorization checks can reuse it
 ├── auth_server_store.rs  # Metadata cache in the state dir, keyed by sha256 of the auth server URL
@@ -83,7 +84,7 @@ src/
 └── request/
     ├── mod.rs
     ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending (takes Settings)
-    ├── response.rs        # Response types
+    ├── response.rs        # Response types and `describe`, the loggable form of a response
     ├── error.rs           # Request error types
     ├── cors.rs            # Redirect policy; `should_follow` (same origin, at most 5 hops) is a pure function
     └── modifier/          # Composable request pipeline; each modifier owns only its data
@@ -94,6 +95,8 @@ src/
         └── timeout.rs         # Request timeout
 ```
 
+`tests/log_redaction.rs` runs the built binary against a local mock server and fails if a `SECRET-` value reaches the logs or an error message.
+
 **Key design patterns:**
 - Tokio async runtime for all I/O
 - `Opts` / `InitOpts` (clap) are used only by `main.rs`, `options.rs`, `cli.rs` and `settings.rs`. `Settings::resolve` (and `InitSettings::resolve`) converts them once, applying precedence CLI > profile > built-in default. When adding an option, add it to `Settings` / `InitSettings`, map it in `resolve` (and the table at the top of `settings.rs`), and pass only the needed value to the component that uses it
@@ -103,6 +106,7 @@ src/
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
 - OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). A cached token is reused until `EXPIRY_LEEWAY_SECS` before its expiry; a token without `expires_in` is not cached. The file also holds a fingerprint of the resolved configuration (`OAuth2Config::fingerprint`: grant, username for the password grant, token endpoint, client_id, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
+- Logs and errors never carry secrets: a type that can hold one has a redacting `Debug` (built from `redact.rs`), a response is logged with `request::response::describe`, and a `reqwest::Error` is stored only as `HttpError`. When you add a log or an error path that touches headers, bodies or URLs, add a case to `tests/log_redaction.rs`. The curl snippet and the authorization URL contain such values by design
 - Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 3 sign-in needed but `--non-interactive`, 22 HTTP >= 400). With `--json`, stdout holds one JSON object for the result or the error (`report.rs`). Do not use `unwrap()`/`expect()` outside tests
 
 ## Comments

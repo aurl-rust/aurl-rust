@@ -1,4 +1,49 @@
 use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+
+use crate::redact::redact_url;
+
+#[derive(Debug)]
+pub struct HttpError {
+    error: reqwest::Error,
+    url: Option<String>,
+}
+
+impl HttpError {
+    pub fn is_connect(&self) -> bool {
+        self.error.is_connect()
+    }
+
+    pub fn status(&self) -> Option<reqwest::StatusCode> {
+        self.error.status()
+    }
+}
+
+impl From<reqwest::Error> for HttpError {
+    fn from(error: reqwest::Error) -> Self {
+        let url = error.url().map(redact_url);
+        HttpError {
+            error: error.without_url(),
+            url,
+        }
+    }
+}
+
+impl Display for HttpError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.error, f)?;
+        match &self.url {
+            Some(url) => write!(f, " for url ({})", url),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Error for HttpError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.error.source()
+    }
+}
 
 /// reqwest の `Error` の `Display` は原因を含まない（reqwest src/error.rs `impl fmt::Display for Error`）
 pub fn with_causes(e: &dyn Error) -> String {
@@ -18,7 +63,7 @@ pub fn with_causes(e: &dyn Error) -> String {
 #[cfg(test)]
 mod test {
     use super::*;
-    use std::fmt::Display;
+    use crate::test_support::client;
 
     #[derive(Debug)]
     struct E(&'static str, Option<Box<E>>);
@@ -43,6 +88,27 @@ mod test {
             with_causes(&e),
             "error sending request: invalid peer certificate: UnknownIssuer"
         );
+    }
+
+    #[tokio::test]
+    async fn an_http_error_shows_no_query_value_in_display_or_debug() {
+        let error = client()
+            .get("http://127.0.0.1:9/api?access_token=hidden")
+            .send()
+            .await
+            .unwrap_err();
+
+        let error = HttpError::from(error);
+
+        for text in [with_causes(&error), format!("{:?}", error)] {
+            assert!(!text.contains("hidden"), "{}", text);
+        }
+        assert!(
+            with_causes(&error).contains("/api?access_token=<redacted>"),
+            "{}",
+            error
+        );
+        assert!(error.is_connect());
     }
 
     #[test]

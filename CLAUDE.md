@@ -78,6 +78,7 @@ src/
 ├── logger.rs         # Configures log4rs with debug/info verbosity levels
 ├── version.rs        # Version info
 ├── output.rs         # Generates curl command snippets
+├── report.rs         # `--json` output: `Format`, and the JSON for a response, a curl snippet and an error (`error.code`, `next`)
 ├── test_support.rs   # (tests only) local mock HTTP server that records requests, a proxy-free client, and `TempDir` (removed on drop)
 └── request/
     ├── mod.rs
@@ -105,7 +106,7 @@ src/
 - OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). The file also holds a fingerprint of the resolved configuration (`OAuth2Config::fingerprint`: grant, username for the password grant, token endpoint, client_id, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 - Logs and errors never carry secrets: a type that can hold one has a redacting `Debug` (built from `redact.rs`), a response is logged with `request::response::describe`, and a `reqwest::Error` is stored only as `HttpError`. When you add a log or an error path that touches headers, bodies or URLs, add a case to `tests/log_redaction.rs`. The curl snippet and the authorization URL contain such values by design
-- Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 22 HTTP >= 400). Do not use `unwrap()`/`expect()` outside tests
+- Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 3 sign-in needed but `--non-interactive`, 22 HTTP >= 400). With `--json`, stdout holds one JSON object for the result or the error (`report.rs`). Do not use `unwrap()`/`expect()` outside tests
 
 ## Comments
 

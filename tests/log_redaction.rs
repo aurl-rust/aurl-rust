@@ -330,6 +330,24 @@ fn rejected_options_do_not_echo_their_values() {
 }
 
 #[test]
+fn a_json_error_on_stdout_shows_no_secret() {
+    let server = Server::start(vec![route("/token", 400, TOKEN)]);
+    let home = Home::password(&format!("{}/token?client_assertion=SECRET-E", server.base));
+    let url = api_url(&server.base);
+
+    let mut args = vec!["--json"];
+    args.extend(verbose(&url));
+    let run = home.run(&args);
+
+    run.assert_no_secret(1);
+    assert!(
+        run.stdout.contains("/token?client_assertion=<redacted>"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn curl_snippet_still_contains_the_request_as_is() {
     let server = Server::start(vec![route("/token", 200, TOKEN)]);
     let home = Home::client_credentials(&format!("{}/token", server.base));

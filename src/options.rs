@@ -40,6 +40,12 @@ pub struct Opts {
     /// Override the port of the redirect URL for authorization_code grant (used for both redirect_uri and the local callback server)
     #[arg(long)]
     pub callback_port: Option<u16>,
+    /// Never open a browser or wait for a sign-in. Exit with code 3 when a token needs one
+    #[arg(long)]
+    pub non_interactive: bool,
+    /// Print the result (and any error) as one JSON object on stdout
+    #[arg(long)]
+    pub json: bool,
 }
 
 impl Debug for Opts {
@@ -55,6 +61,8 @@ impl Debug for Opts {
             url,
             data,
             callback_port,
+            non_interactive,
+            json,
         } = self;
         let header: Vec<String> = header.iter().map(|h| redact_argument(h, ':')).collect();
         let auth_header_template = auth_header_template
@@ -71,6 +79,8 @@ impl Debug for Opts {
             .field("url", &redact_url_str(url))
             .field("data", &data.as_ref().map(|d| ByteCount(d.len())))
             .field("callback_port", callback_port)
+            .field("non_interactive", non_interactive)
+            .field("json", json)
             .finish()
     }
 }
@@ -131,6 +141,13 @@ impl Command {
         match self {
             Command::Request(opts) => opts.verbose,
             Command::Init(opts) => opts.verbose,
+        }
+    }
+
+    pub fn json(&self) -> bool {
+        match self {
+            Command::Request(opts) => opts.json,
+            Command::Init(_) => false,
         }
     }
 }
@@ -222,6 +239,19 @@ mod test {
         ])
         .unwrap();
         assert_eq!(opts.auth_header_template.as_deref(), Some("x-token=$token"));
+    }
+
+    #[test]
+    fn json_and_non_interactive_are_off_by_default_and_not_part_of_init() {
+        let opts = Opts::try_parse_from(["aurl", "https://example.com"]).unwrap();
+        assert!(!opts.json && !opts.non_interactive);
+        let opts =
+            Opts::try_parse_from(["aurl", "--json", "--non-interactive", "https://example.com"])
+                .unwrap();
+        assert!(opts.json && opts.non_interactive);
+        assert!(Command::Request(opts).json());
+        let init = InitOpts::try_parse_from(["aurl init", "--auth-server", "https://i"]).unwrap();
+        assert!(!Command::Init(init).json());
     }
 
     fn command(args: &[&str]) -> Result<Command, clap::Error> {

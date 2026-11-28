@@ -156,6 +156,7 @@ mod test {
     use super::*;
     use crate::oauth2::Grant;
     use clap::Parser;
+    use proptest::prelude::*;
 
     fn profile() -> OAuth2Config {
         OAuth2Config {
@@ -312,5 +313,32 @@ mod test {
             ),
             Err(SettingsError::InvalidAuthHeaderTemplate(_))
         ));
+    }
+
+    // "Content-Type" を大文字小文字どう書いても、-H の値がプロファイルの既定値より優先される
+    fn any_case(name: &'static str) -> impl Strategy<Value = String> {
+        prop::collection::vec(any::<bool>(), name.len()).prop_map(move |upper| {
+            name.chars()
+                .zip(upper)
+                .map(|(c, u)| if u { c.to_ascii_uppercase() } else { c })
+                .collect()
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn cli_header_wins_over_profile_default(
+            name in any_case("content-type"),
+            value in "[a-z]{1,10}/[a-z]{1,10}",
+            n in 1usize..4,
+        ) {
+            let mut p = profile();
+            p.default_content_type = Some("application/x-default".to_string());
+            let header = format!("{}: {}", name, value);
+            let args: Vec<&str> = (0..n).flat_map(|_| ["-H", header.as_str()]).collect();
+            let s = resolve(&args, &p).unwrap();
+            // 既定値は足されず、-H は指定した回数だけ残る（curl と同じく上書きしない）
+            prop_assert_eq!(values(&s.request.headers, "content-type"), vec![value.as_str(); n]);
+        }
     }
 }

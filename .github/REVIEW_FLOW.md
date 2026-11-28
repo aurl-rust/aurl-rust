@@ -48,6 +48,7 @@ PR 作成
 - 自動マージを予約する前に、`.github/scripts/check-branch-protection.sh` でマージ先のルールセット（承認 1 件以上と必須チェック）を
   API で確認します。無ければ予約せず、PR にコメントします（ルールセットだけを見ます。旧来の Branch protection rules は保護なしと判定されます）。
 - フォークからの PR では Claude Review・Review Address・Label Auto-merge は動きません。
+- Claude Review・Review Address では、プロジェクトで有効にしている pstack プラグインを無効にしています（`settings` で `enabledPlugins` を false、`PSTACK_SESSION_HOOK=off`）。手順はワークフローのプロンプトとベースブランチの `review-instructions.md` だけで決まります。
 - 通常の PR を自動でマージさせたいときは、作成時か途中で `automerge` ラベルを付けます。人の承認は引き続き必要です。
 
 ## 依存と Rust の自動更新

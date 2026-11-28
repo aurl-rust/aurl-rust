@@ -26,7 +26,29 @@ cargo clippy -- -D warnings
 
 # Run fmt check, clippy and tests (mirrors CI)
 cargo fmt --check && cargo clippy -- -D warnings && cargo test --verbose
+
+# Formal verification with Kani (Linux/macOS; CI job `kani`)
+cargo install --locked --version 0.68.0 kani-verifier && cargo kani setup  # once
+cargo kani                                  # all proof harnesses
+cargo kani --harness fresh_token_is_valid   # one harness
 ```
+
+### Formal verification (Kani)
+
+Proof harnesses live in `#[cfg(kani)] mod verification` next to the code they check (they are not compiled by `cargo build/test`; `Cargo.toml` declares `cfg(kani)` so clippy does not warn). They prove properties for *every* input, which unit tests cannot:
+
+| Harness | Property |
+|---|---|
+| `oauth2::token::verification::expires_at_is_total_and_not_before_now` | TTL computation never panics/overflows and is never before `now` |
+| `oauth2::token::verification::fresh_token_is_valid` | a token saved with `expires_in > 0` is valid immediately |
+| `oauth2::token::verification::validity_is_monotonic` | once expired, a token never becomes valid again; no TTL means invalid |
+| `request::dispatcher::verification::retry_loop_is_bounded` | whatever statuses the server returns, at most 2 sends, and the first 401 is always retried |
+
+Use Kani for pure logic over integers/enums (time, counters, state decisions). Keep harnesses small: string parsing, URL handling, hashing and async/network code are too expensive to model check — cover those with proptest instead. When you change code a harness covers, update the harness in the same PR and run `cargo kani`. If Kani reports a counterexample, fix the code; only add `kani::assume`/`any_where` for preconditions that genuinely cannot happen, with a comment explaining why.
+
+### Property tests (proptest)
+
+`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirects are never followed to another origin (`request/cors.rs`, `should_follow`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), and `-H` beats profile defaults regardless of header-name case (`settings.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
 
 ## Architecture
 
@@ -52,7 +74,7 @@ src/
     ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending (takes Settings)
     ├── response.rs        # Response types
     ├── error.rs           # Request error types
-    ├── cors.rs            # CORS/redirect policy (same-origin enforcement)
+    ├── cors.rs            # Redirect policy; `should_follow` (same origin, at most 5 hops) is a pure function
     └── modifier/          # Composable request pipeline; each modifier owns only its data
         ├── mod.rs
         ├── auth_header.rs     # Authorization header (Bearer or AuthHeaderTemplate)
@@ -95,6 +117,7 @@ GitHub Actions runs on every push (`.github/workflows/test.yml`):
 1. `cargo fmt --check` — format check (fails on unformatted code)
 2. `cargo clippy -- -D warnings` — lint with warnings as errors
 3. `cargo test --verbose` — run all tests
+4. `kani` job (ubuntu) — `cargo kani` proves the harnesses in `src/**/verification`
 
 Targets tested: `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-gnu`.
 
@@ -126,9 +149,36 @@ Project settings live in `.claude/settings.json`:
 - **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.aurl/` is denied because it holds client secrets and cached access tokens — never read, print, or commit its contents.
 - **PostToolUse hook** (`.claude/hooks/fmt-rs.sh`): runs `cargo fmt` after any `.rs` file is edited.
 - **Stop hook** (`.claude/hooks/check-on-stop.sh`): when uncommitted Rust/Cargo changes exist, runs `cargo fmt --check` and `cargo clippy -- -D warnings` before finishing, and sends failures back to be fixed. Tests are not run by the hook; run `cargo test --verbose` yourself before committing.
+- **Plugins**: pstack is enabled via `extraKnownMarketplaces` / `enabledPlugins` (see [pstack](#pstack-project-plugin)).
 - **Project skills** (`.claude/skills/`):
   - `github-review-ops`: the review / auto-merge flow (Claude Review, A/B/C replies to review comments, guards against auto-merging into unprotected branches)
   - `refactor-planner`: design review and staged refactoring (fix confirmed bugs with tests first, then structural changes; one step per PR; verify each step end-to-end with the built binary against a local mock server)
+
+## pstack (project plugin)
+
+[pstack](https://github.com/michael-denyer/pstack-claude) (Claude Code port of Lauren Tan's pstack, MIT, third party) is enabled for this project in `.claude/settings.json`, pinned to commit `b15f9d8` (v0.9.159) with auto-update off. Model routing for its subagents comes from the project sheet:
+
+@.claude/pstack-models.md
+
+**Setup (once per clone, Claude Code 2.1.324+ for the SHA pin):** accept the workspace trust dialog, then `claude plugin install pstack@pstack-claude --scope project` if it is not installed automatically. Commands are `/pstack:<name>`.
+
+**Precedence:** this file, the project skills (`.claude/skills/`) and `.github/REVIEW_FLOW.md` win over pstack skills and its SessionStart routing note. pstack decides *how* to work on a change; the project rules decide what a change must satisfy (tests, verification, PR language, review flow).
+
+| Situation | Use | Project rule that still applies |
+|---|---|---|
+| Design review / refactoring request | `refactor-planner` (project skill) first; inside each step `pstack:architect`, `pstack:blast-radius` | bug fixes before structural changes, one step per PR, end-to-end check with the rebuilt binary against a mock server |
+| Bug with known reproduction | `pstack:tdd` | the failing test must fail before the fix (verify it) |
+| Multi-file feature / unknown cause | `pstack:poteto-mode` | options go through `Settings::resolve`; no `unwrap()`/`expect()` outside tests |
+| Before opening a PR | `pstack:deslop`, `pstack:thermos` | `cargo fmt --check && cargo clippy -- -D warnings && cargo test --verbose` (+ `cargo kani` if a harness area changed) |
+| PR text, commit messages | `pstack:technical-writing`, `pstack:unslop` | titles, descriptions and comments on GitHub in Japanese |
+| Review threads on a PR | **not** `pstack:babysit` / `pstack:get-pr-comments`; Review Address (CI) handles threads, `github-review-ops` for manual work | reply A/B/C, never resolve a thread without a reply, `needs-human` for judgement calls |
+| Red CI / merge conflict on your own branch | `pstack:fix-ci`, `pstack:fix-merge-conflicts` | no force push, never skip or weaken a test or check |
+| New risky invariant | `pstack:create-formal-verification-skill` | use the existing Kani / proptest setup above (harnesses in `#[cfg(kani)] mod verification`); do not add another verification tool without asking |
+| Capturing a lesson (`pstack:reflect`, `pstack:correct`, `pstack:automate-me`) | edit project skills in their existing 10-section format and add to the 蓄積ノウハウ section | a recurring mistake is better fixed in a hook, lint or CI check than in prose |
+
+pstack working files (`todo.md`, `decisions.tsv`, `.audit/`) are git-ignored; never commit them. The Claude workflows in CI do not use pstack (`settings` disables the plugin and `PSTACK_SESSION_HOOK=off`), so a PR cannot change how it is reviewed by changing pstack.
+
+**Updating the pin:** read the upstream diff between the pinned commit and the new one (skills, `hooks/`, `agents/`), then change `ref` in `.claude/settings.json` and the commit/version above in one PR. Dependabot does not track it.
 
 ## GitHub Communication Language
 

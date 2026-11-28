@@ -1,3 +1,8 @@
 /target
 /.idea
 /.vscode
+
+# pstack の作業用ファイル（コミットしない）
+todo.md
+decisions.tsv
+/.audit/

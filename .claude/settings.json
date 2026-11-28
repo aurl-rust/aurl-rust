@@ -33,5 +33,18 @@
         ]
       }
     ]
+  },
+  "extraKnownMarketplaces": {
+    "pstack-claude": {
+      "source": {
+        "source": "github",
+        "repo": "michael-denyer/pstack-claude",
+        "ref": "b15f9d8cc5400f12a9cd1d7756894eccff7532f9"
+      },
+      "autoUpdate": false
+    }
+  },
+  "enabledPlugins": {
+    "pstack@pstack-claude": true
   }
 }

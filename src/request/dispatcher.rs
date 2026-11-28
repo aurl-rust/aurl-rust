@@ -94,3 +94,33 @@ mod test {
         assert!(!should_refresh_token(StatusCode::FORBIDDEN, 1));
     }
 }
+
+// Kani による検証（`cargo kani`）
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// `Dispatcher::send` のループと同じ判定で、サーバーがどんなステータスを返し続けても
+    /// 送信は最大 MAX_ATTEMPTS 回で止まり、最初の 401 だけは必ず再送する
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn retry_loop_is_bounded() {
+        let mut attempts = 0u8;
+        let mut first_status = None;
+        loop {
+            let code: u16 = kani::any_where(|c: &u16| (100..1000).contains(c));
+            let Ok(status) = StatusCode::from_u16(code) else {
+                return;
+            };
+            first_status.get_or_insert(status);
+            attempts += 1;
+            if !should_refresh_token(status, attempts) {
+                break;
+            }
+        }
+        assert!(attempts <= MAX_ATTEMPTS);
+        if first_status == Some(StatusCode::UNAUTHORIZED) {
+            assert_eq!(attempts, MAX_ATTEMPTS);
+        }
+    }
+}

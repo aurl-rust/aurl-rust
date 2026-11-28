@@ -122,6 +122,8 @@ Project settings live in `.claude/settings.json`:
 - **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.aurl/` is denied because it holds client secrets and cached access tokens — never read, print, or commit its contents.
 - **PostToolUse hook** (`.claude/hooks/fmt-rs.sh`): runs `cargo fmt` after any `.rs` file is edited.
 - **Stop hook** (`.claude/hooks/check-on-stop.sh`): when uncommitted Rust/Cargo changes exist, runs `cargo fmt --check` and `cargo clippy -- -D warnings` before finishing, and sends failures back to be fixed. Tests are not run by the hook; run `cargo test --verbose` yourself before committing.
+- **Project skills** (`.claude/skills/`):
+  - `refactor-planner`: design review and staged refactoring (fix confirmed bugs with tests first, then structural changes; one step per PR; verify each step end-to-end with the built binary against a local mock server)
 
 ## GitHub Communication Language
 

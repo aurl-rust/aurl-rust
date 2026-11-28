@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Fix `-H` consuming the following URL argument
+- Fix `--auth-header-template` being ignored (it now overrides `default_auth_header_template`)
+- Fix 401 responses never triggering a token refresh and retry
+- Exit with status 1 instead of aborting on errors
+- Treat header names case-insensitively, trim values, and report malformed `-H` values as errors
 - Fix authserver HTTP Response
 
 ## [0.1.3]

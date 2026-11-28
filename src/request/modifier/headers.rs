@@ -2,35 +2,63 @@ use super::RequestError;
 use super::RequestModifier;
 use crate::oauth2::OAuth2Config;
 use crate::options::Opts;
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::RequestBuilder;
-use std::collections::HashMap;
-use std::convert::TryInto;
+use std::str::FromStr;
 
+// ヘッダー名は大文字小文字を区別しない（HeaderName は小文字に正規化される）
 pub struct Headers {
-    hm: HashMap<String, String>,
+    map: HeaderMap,
 }
 
 impl Headers {
-    pub fn add(&mut self, name: String, value: String) {
-        self.hm.insert(name, value);
-    }
-
-    pub fn add_if_absent(&mut self, name: String, default_value: String) {
-        self.hm.entry(name).or_insert(default_value);
-    }
-
-    pub fn add_if_absent_opt(&mut self, name: String, default_value: Option<String>) {
-        if let Some(val) = default_value {
-            self.add_if_absent(name, val);
-        }
-    }
-
     pub fn with_capacity(cap: usize) -> Headers {
         Headers {
-            hm: HashMap::with_capacity(cap),
+            map: HeaderMap::with_capacity(cap),
         }
     }
+
+    // 同名ヘッダーは上書きせず追加する（curl の -H と同じ）
+    pub fn append(&mut self, name: &str, value: &str) -> Result<(), RequestError> {
+        let (name, value) = parse(name, value)?;
+        self.map.append(name, value);
+        Ok(())
+    }
+
+    // 同名ヘッダーがまだ無いときだけ設定する
+    pub fn add_if_absent(&mut self, name: &str, value: &str) -> Result<(), RequestError> {
+        let (name, value) = parse(name, value)?;
+        self.map.entry(name).or_insert(value);
+        Ok(())
+    }
+
+    pub fn add_if_absent_opt(
+        &mut self,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<(), RequestError> {
+        match value {
+            Some(value) => self.add_if_absent(name, value),
+            None => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn get_all(&self, name: &str) -> Vec<&str> {
+        self.map
+            .get_all(name)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect()
+    }
+}
+
+fn parse(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), RequestError> {
+    let header_name = HeaderName::from_str(name.trim())
+        .map_err(|e| RequestError::InvalidHeader(format!("{}: {}", name, e)))?;
+    let header_value = HeaderValue::from_str(value.trim())
+        .map_err(|e| RequestError::InvalidHeader(format!("{}: {}", name, e)))?;
+    Ok((header_name, header_value))
 }
 
 impl RequestModifier for Headers {
@@ -40,16 +68,43 @@ impl RequestModifier for Headers {
         _: &Opts,
         _: &OAuth2Config,
     ) -> Result<RequestBuilder, RequestError> {
-        let headers: HeaderMap = self.try_into()?;
-        Ok(request.headers(headers))
+        Ok(request.headers(self.map))
     }
 }
 
-impl TryInto<HeaderMap> for Headers {
-    type Error = RequestError;
-    fn try_into(self) -> Result<HeaderMap, Self::Error> {
-        (&self.hm)
-            .try_into()
-            .map_err(|e| RequestError::InvalidHeader(format!("{:?}", e)))
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn name_is_case_insensitive() {
+        let mut headers = Headers::with_capacity(2);
+        headers.append("User-Agent", "mine").unwrap();
+        headers.add_if_absent("user-agent", "default").unwrap();
+        assert_eq!(headers.get_all("user-agent"), vec!["mine"]);
+    }
+
+    #[test]
+    fn value_is_trimmed() {
+        let mut headers = Headers::with_capacity(1);
+        headers.append("X-A", " 1 ").unwrap();
+        assert_eq!(headers.get_all("x-a"), vec!["1"]);
+    }
+
+    #[test]
+    fn same_name_is_appended() {
+        let mut headers = Headers::with_capacity(2);
+        headers.append("Accept", "text/plain").unwrap();
+        headers.append("accept", "application/json").unwrap();
+        assert_eq!(
+            headers.get_all("accept"),
+            vec!["text/plain", "application/json"]
+        );
+    }
+
+    #[test]
+    fn invalid_name_is_error() {
+        let mut headers = Headers::with_capacity(1);
+        assert!(headers.append("bad name", "1").is_err());
     }
 }

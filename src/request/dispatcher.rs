@@ -13,8 +13,7 @@ pub struct Dispatcher {
 
 impl Dispatcher {
     pub async fn send(&self, opts: &Opts, oauth2: &OAuth2Config) -> Result<Response, RequestError> {
-        const MAX_RETRIES: u8 = 2;
-        let mut retries = 0u8;
+        let mut attempts = 0u8;
         loop {
             let mut token = match AccessToken::load_cache(&opts.profile) {
                 Some(t) => t,
@@ -46,21 +45,46 @@ impl Dispatcher {
                 }
                 Type::None => {
                     // output 指定が未指定 or 無効な場合
-                    let res = req.send().await;
+                    let res = req.send().await.map_err(RequestError::Http)?;
                     debug!("{:?}", res);
-                    match res {
-                        Err(e) if e.status() == Some(StatusCode::UNAUTHORIZED) => {
-                            AccessToken::remove_cache(&opts.profile);
-                            retries += 1;
-                            if retries >= MAX_RETRIES {
-                                return Err(RequestError::Http(e));
-                            }
-                        }
-                        Err(e) => return Err(RequestError::Http(e)),
-                        Ok(ok) => return Ok(Response::Dispatched(ok)),
+                    attempts += 1;
+                    if should_refresh_token(res.status(), attempts) {
+                        // キャッシュのトークンが失効していた可能性があるため、捨てて取り直す
+                        AccessToken::remove_cache(&opts.profile);
+                        continue;
                     }
+                    return Ok(Response::Dispatched(res));
                 }
             }
         }
+    }
+}
+
+// 1 回目の送信で 401 が返ったときだけ、トークンを取り直して再送する。
+// 2 回目も 401 ならそのレスポンスを返す（無限ループ防止）
+const MAX_ATTEMPTS: u8 = 2;
+
+fn should_refresh_token(status: StatusCode, attempts: u8) -> bool {
+    status == StatusCode::UNAUTHORIZED && attempts < MAX_ATTEMPTS
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn refresh_on_first_unauthorized() {
+        assert!(should_refresh_token(StatusCode::UNAUTHORIZED, 1));
+    }
+
+    #[test]
+    fn give_up_on_second_unauthorized() {
+        assert!(!should_refresh_token(StatusCode::UNAUTHORIZED, 2));
+    }
+
+    #[test]
+    fn no_refresh_on_success_or_other_errors() {
+        assert!(!should_refresh_token(StatusCode::OK, 1));
+        assert!(!should_refresh_token(StatusCode::FORBIDDEN, 1));
     }
 }

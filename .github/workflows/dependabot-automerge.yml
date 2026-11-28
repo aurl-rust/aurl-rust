@@ -12,7 +12,11 @@ permissions:
 
 jobs:
   automerge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    # ルールセットで保護された main 向けの PR だけを対象にする。
+    # 保護されていないブランチでは --auto がチェックや承認を待たずに即座にマージするため。
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-latest
     steps:
       - name: Fetch Dependabot metadata

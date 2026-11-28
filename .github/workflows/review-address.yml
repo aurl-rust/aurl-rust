@@ -41,7 +41,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.threads.outputs.unresolved != '0'
         with:
           ref: ${{ github.event.pull_request.head.ref }}

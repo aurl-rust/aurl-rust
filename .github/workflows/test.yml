@@ -27,15 +27,12 @@ jobs:
 
     steps:
     - uses: actions/checkout@v2
-    - uses: actions-rs/toolchain@v1
-      with:
-        profile: minimal
-        target: ${{ matrix.target }}
-        override: true
+    - name: Install Rust toolchain (rust-toolchain.toml)
+      run: rustup toolchain install
     - uses: Swatinem/rust-cache@v1
     - name: install cargo subcommands
       run:  rustup component add rustfmt clippy
     - name: Rust fmt and clippy
-      run: cargo fmt && cargo clippy -- -D warnings
+      run: cargo fmt --check && cargo clippy -- -D warnings
     - name: Run tests
       run: cargo test --verbose

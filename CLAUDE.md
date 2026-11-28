@@ -24,8 +24,8 @@ cargo fmt
 # Lint (warnings are treated as errors in CI)
 cargo clippy -- -D warnings
 
-# Run both fmt check and clippy (mirrors CI)
-cargo fmt && cargo clippy -- -D warnings && cargo test --verbose
+# Run fmt check, clippy and tests (mirrors CI)
+cargo fmt --check && cargo clippy -- -D warnings && cargo test --verbose
 ```
 
 ## Architecture
@@ -85,17 +85,25 @@ Supported `grant_type` values: `authorization_code` (or `auth`), `password`, `cl
 ## CI/CD
 
 GitHub Actions runs on every push (`.github/workflows/test.yml`):
-1. `cargo fmt` — format check
+1. `cargo fmt --check` — format check (fails on unformatted code)
 2. `cargo clippy -- -D warnings` — lint with warnings as errors
 3. `cargo test --verbose` — run all tests
 
 Targets tested: `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-gnu`.
 
-Release workflow (`.github/workflows/release.yml`) triggers on main branch pushes and creates draft GitHub releases with macOS binaries.
+Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, builds release binaries for `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`, and publishes a (non-draft) GitHub release with generated release notes.
 
 ## Rust Version
 
-The project specifies Rust `1.60.0` in `rust-toolchain`. Ensure the installed toolchain matches.
+The project pins Rust `1.60.0` (with `rustfmt` and `clippy` components) in `rust-toolchain.toml`. rustup installs it automatically; run `rustup toolchain install` if it is missing. Dependencies must stay compatible with Rust 1.60 (check a crate's MSRV before adding or upgrading it).
+
+## Claude Code Harness
+
+Project settings live in `.claude/settings.json`:
+
+- **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.aurl/` is denied because it holds client secrets and cached access tokens — never read, print, or commit its contents.
+- **PostToolUse hook** (`.claude/hooks/fmt-rs.sh`): runs `cargo fmt` after any `.rs` file is edited.
+- **Stop hook** (`.claude/hooks/check-on-stop.sh`): when uncommitted Rust/Cargo changes exist, runs `cargo fmt --check` and `cargo clippy -- -D warnings` before finishing, and sends failures back to be fixed. Tests are not run by the hook; run `cargo test --verbose` yourself before committing.
 
 ## GitHub Communication Language
 

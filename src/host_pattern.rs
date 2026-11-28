@@ -133,7 +133,7 @@ mod test {
             let p = pattern(&format!("*.{}", parent));
             let subdomain = format!("{}.{}", label, parent);
             let glued = format!("{}{}", label, parent);
-            let suffixed = format!("{}.evil.test", parent);
+            let suffixed = format!("{}.evil.invalid", parent);
             prop_assert!(p.matches(&Host::Domain(&subdomain)));
             prop_assert!(!p.matches(&Host::Domain(&glued)));
             prop_assert!(!p.matches(&Host::Domain(&suffixed)));

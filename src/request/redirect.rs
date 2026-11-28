@@ -493,7 +493,7 @@ mod test {
             ] {
                 for host in [
                     format!("{}{}", label, domain),
-                    format!("{}.{}.test", domain, label),
+                    format!("{}.{}.invalid", domain, label),
                 ] {
                     let next = url("https", &host, None, "b");
                     prop_assert_eq!(

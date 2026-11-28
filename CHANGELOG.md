@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
-- Remove the Claude review, review reply and auto-merge workflows; pull requests are reviewed and merged by hand
+- Remove the Claude review, review reply and auto-merge workflows; `main` requires the CI jobs to pass, and auto-merge is enabled per pull request
 - Run CodeQL on pushes to `main` and weekly instead of on every pull request
 - Enable the pstack Claude Code plugin for the project (pinned commit, no auto-update); CLAUDE.md defines how it fits the existing skills
 - Add property tests (proptest) for callback parsing, the same-origin redirect policy, PKCE challenges and header precedence

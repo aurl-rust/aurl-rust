@@ -157,7 +157,7 @@ Branching: `main` is the only integration branch (the default branch). Always op
 
 CodeQL (`.github/workflows/codeql.yml`) analyzes `actions` and `rust` on pushes to `main`, weekly, and on manual dispatch. It does not run on pull requests, so check the code scanning alerts after merging.
 
-Pull requests are reviewed and merged by hand. No workflow reviews, approves or auto-merges them, and `main` requires no approval or status check (`.github/rulesets/main.json` only blocks deletion and force push), so confirm that CI passed before merging. When you respond to a review comment, reply with what you fixed (with the commit SHA) or why you are declining before resolving the thread.
+`main` requires the `build` jobs, `msrv` and `kani` to pass, and no approval (`.github/rulesets/main.json`). No workflow reviews or approves pull requests. To merge a pull request when those checks pass, enable auto-merge on it (`gh pr merge --auto --merge <PR>`); without that it stays open. `test.yml` runs on `push`, so a pull request from a fork gets no checks. When you respond to a review comment, reply with what you fixed (with the commit SHA) or why you are declining before resolving the thread.
 
 Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, builds release binaries for `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`, and publishes a (non-draft) GitHub release with generated release notes.
 
@@ -165,7 +165,7 @@ Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, 
 
 The toolchain is pinned in `rust-toolchain.toml` (currently `1.100.1`, with `rustfmt` and `clippy`); rustup installs it automatically (`rustup toolchain install` if missing). The crate uses edition 2024 and declares `rust-version = "1.88"` in `Cargo.toml` — the oldest Rust the dependencies build with, verified by the `msrv` CI job (`cargo +<rust-version> check --locked`).
 
-Dependabot (`.github/dependabot.yml`) opens weekly PRs for Cargo dependencies, GitHub Actions and the Rust toolchain. Merge them by hand after CI passes. If a dependency update needs a newer Rust, `msrv` fails — raise `rust-version`. If a new Rust release adds lints, fix them in that PR.
+Dependabot (`.github/dependabot.yml`) opens weekly PRs for Cargo dependencies, GitHub Actions and the Rust toolchain. Enable auto-merge on the ones to take. If a dependency update needs a newer Rust, `msrv` fails — raise `rust-version`. If a new Rust release adds lints, fix them in that PR.
 
 ## Claude Code Harness
 

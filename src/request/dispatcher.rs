@@ -1,7 +1,7 @@
 use log::{debug, warn};
 use reqwest::{Client, StatusCode};
 
-use crate::oauth2::{AccessToken, OAuth2Config};
+use crate::oauth2::{OAuth2Config, TokenCache};
 use crate::output::{Curl, Output, Type};
 use crate::request::error::RequestError;
 use crate::request::modifier::{auth_header, body, headers, timeout, RequestModifier};
@@ -10,6 +10,7 @@ use crate::settings::Settings;
 
 pub struct Dispatcher {
     pub client: Client,
+    pub cache: TokenCache,
 }
 
 impl Dispatcher {
@@ -21,25 +22,19 @@ impl Dispatcher {
         let spec = &settings.request;
         let mut attempts = 0u8;
         loop {
-            let mut token = match AccessToken::load_cache(&settings.profile) {
+            let mut token = match self.cache.load(&settings.profile) {
                 Some(t) => t,
                 None => oauth2
-                    .grant_type
-                    .get_access_token(
-                        oauth2,
-                        spec.timeout.as_secs(),
-                        &self.client,
-                        settings.auth.callback_port,
-                    )
+                    .get_access_token(&self.client, spec.timeout, settings.auth.callback_port)
                     .await
                     .map_err(RequestError::OAuth)?,
             };
             debug!("Get Token: {}", token);
 
             // save token in the cache
-            token
-                .save_cache(&settings.profile)
-                .unwrap_or_else(|err| warn!("can not save cache. {:?}", err));
+            self.cache
+                .save(&settings.profile, &mut token)
+                .unwrap_or_else(|err| warn!("can not save cache. {}", err));
 
             let mut req = self.client.request(spec.method.clone(), spec.url.clone());
             req = headers(spec.headers.clone()).apply(req)?;
@@ -61,7 +56,7 @@ impl Dispatcher {
                     attempts += 1;
                     if should_refresh_token(res.status(), attempts) {
                         // キャッシュのトークンが失効していた可能性があるため、捨てて取り直す
-                        AccessToken::remove_cache(&settings.profile);
+                        self.cache.remove(&settings.profile);
                         continue;
                     }
                     return Ok(Response::Dispatched(res));

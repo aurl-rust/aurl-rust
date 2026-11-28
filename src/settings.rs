@@ -154,20 +154,16 @@ fn parse_header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), Se
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::oauth2::GrantType;
+    use crate::oauth2::Grant;
     use clap::Parser;
 
     fn profile() -> OAuth2Config {
         OAuth2Config {
-            auth_server_auth_endpoint: None,
-            auth_server_token_endpoint: None,
-            client_id: None,
+            grant: Grant::ClientCredentials,
+            token_endpoint: "https://auth.example.com/token".to_string(),
+            client_id: "cid".to_string(),
             client_secret: None,
-            scopes: None,
-            username: None,
-            password: None,
-            grant_type: GrantType::ClientCredentials,
-            redirect: None,
+            scopes: "read".to_string(),
             default_content_type: None,
             default_user_agent: None,
             default_auth_header_template: None,

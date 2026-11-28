@@ -36,9 +36,14 @@ src/
 ├── cli.rs            # Main CLI logic; loads profiles, creates HTTP client, runs dispatcher
 ├── options.rs        # Parses command-line arguments via clap (Opts)
 ├── settings.rs       # Resolves Opts + profile into Settings (the single place that maps options to behavior)
-├── profile.rs        # Reads ~/.aurl/profiles (INI format) for OAuth2 config
-├── oauth2.rs         # Core OAuth2 implementation; all three grant types; token caching
-├── authserver.rs     # Embedded HTTP server receiving the OAuth2 callback (port/path from the redirect URL)
+├── profile.rs        # Reads the selected profile from ~/.aurl/profiles (INI); other profiles are not validated
+├── oauth2/
+│   ├── mod.rs            # AccessTokenError and re-exports
+│   ├── config.rs         # OAuth2Config + Grant enum; required fields per grant are validated when the profile is loaded
+│   ├── grant.rs          # Token requests per grant; authorization code flow (PKCE + state verification)
+│   ├── pkce.rs           # PKCE verifier/challenge (S256) and random state
+│   └── token.rs          # AccessToken and TokenCache (cache dir is injectable; tests use a temp dir)
+├── authserver.rs     # Local callback server; parses code/state/error from the redirect, 404 for other paths
 ├── logger.rs         # Configures log4rs with debug/info verbosity levels
 ├── version.rs        # Version info
 ├── output.rs         # Generates curl command snippets
@@ -60,7 +65,7 @@ src/
 - Tokio async runtime for all I/O
 - `Opts` (clap) is used only by `main.rs`, `cli.rs` and `settings.rs`. `Settings::resolve` converts it once, applying precedence CLI > profile > built-in default. When adding an option, add it to `Settings`, map it in `resolve` (and the table at the top of `settings.rs`), and pass only the needed value to the component that uses it
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
-- OAuth2 token caching in `~/.aurl/token/<profile>.json` with TTL-based expiration
+- OAuth2 token caching in `~/.aurl/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real home directory in tests)
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 
 ## Runtime Configuration

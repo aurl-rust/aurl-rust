@@ -1,0 +1,79 @@
+use rand::distributions::Alphanumeric;
+use rand::Rng;
+use sha2::{Digest, Sha256};
+
+/// PKCE（RFC 7636）の code_verifier と code_challenge（S256）
+pub struct Pkce {
+    pub verifier: String,
+    pub challenge: String,
+}
+
+pub const CHALLENGE_METHOD: &str = "S256";
+
+impl Pkce {
+    pub fn generate() -> Pkce {
+        let verifier: String = rand::thread_rng()
+            .sample_iter(Alphanumeric)
+            .take(64)
+            .map(char::from)
+            .collect();
+        let challenge = challenge(&verifier);
+        Pkce {
+            verifier,
+            challenge,
+        }
+    }
+}
+
+// https://datatracker.ietf.org/doc/html/rfc7636#section-4.2
+fn challenge(verifier: &str) -> String {
+    assert!(verifier.len() >= 43 && verifier.len() <= 128);
+    base64_url::encode(&Sha256::digest(verifier.as_bytes()))
+}
+
+/// 認可リクエストの state（128bit の乱数）
+pub fn random_state() -> String {
+    let val: [u8; 16] = rand::thread_rng().gen();
+    base64_url::encode(&val)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn rfc7636_appendix_b() {
+        assert_eq!(
+            challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn generated_verifier_matches_challenge() {
+        let p = Pkce::generate();
+        assert_eq!(p.verifier.len(), 64);
+        assert_eq!(p.challenge, challenge(&p.verifier));
+    }
+
+    #[test]
+    #[should_panic]
+    fn short_verifier_ng() {
+        challenge("a".repeat(42).as_str());
+    }
+
+    #[test]
+    #[should_panic]
+    fn long_verifier_ng() {
+        challenge("a".repeat(129).as_str());
+    }
+
+    #[test]
+    fn state_is_url_safe_and_random() {
+        let a = random_state();
+        assert_ne!(a, random_state());
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    }
+}

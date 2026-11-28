@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::PathBuf;
 
@@ -6,6 +5,7 @@ use tini::Ini;
 
 use crate::oauth2::OAuth2Config;
 
+#[derive(Debug)]
 pub enum InvalidConfig {
     MissingFields(String),
     IniFileError(tini::Error),
@@ -54,28 +54,54 @@ impl Profile {
     }
 }
 
-pub fn read_profiles() -> Result<HashMap<String, OAuth2Config>, InvalidConfig> {
+/// `~/.aurl/profiles` から指定したプロファイルだけを読み込む。
+/// 他のプロファイルに不備があっても影響しない。存在しなければ `Ok(None)`。
+pub fn read_profile(name: &str) -> Result<Option<OAuth2Config>, InvalidConfig> {
     let config = Ini::from_file(&Profile::config_file()).map_err(InvalidConfig::IniFileError)?;
-    let mut profiles: HashMap<String, OAuth2Config> = HashMap::new();
+    find_profile(&config, name)
+}
 
-    for (name, section) in config.iter() {
-        let profile = OAuth2Config {
-            auth_server_auth_endpoint: section.get("auth_server_auth_endpoint"),
-            auth_server_token_endpoint: section.get("auth_server_token_endpoint"),
-            client_id: section.get("client_id"),
-            client_secret: section.get("client_secret"),
-            username: section.get("username"),
-            password: section.get("password"),
-            grant_type: section
-                .get("grant_type")
-                .ok_or_else(|| InvalidConfig::MissingFields("grant_type".to_string()))?,
-            scopes: section.get("scopes"),
-            redirect: section.get("redirect"),
-            default_content_type: section.get("default_content_type"),
-            default_user_agent: section.get("default_user_agent"),
-            default_auth_header_template: section.get("default_auth_header_template"),
-        };
-        profiles.insert(name.to_string(), profile);
+fn find_profile(config: &Ini, name: &str) -> Result<Option<OAuth2Config>, InvalidConfig> {
+    if !config.iter().any(|(section, _)| section == name) {
+        return Ok(None);
     }
-    Ok(profiles)
+    OAuth2Config::from_section(|key| config.get(name, key)).map(Some)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    const PROFILES: &str = "
+[good]
+grant_type = client_credentials
+client_id = cid
+auth_server_token_endpoint = https://auth.example.com/token
+scopes = read
+
+[broken]
+grant_type = password
+client_id = cid
+auth_server_token_endpoint = https://auth.example.com/token
+scopes = read
+";
+
+    #[test]
+    fn broken_profile_does_not_affect_others() {
+        let ini = Ini::from_string(PROFILES).unwrap();
+        assert_eq!(
+            find_profile(&ini, "good").unwrap().unwrap().client_id,
+            "cid"
+        );
+        assert!(matches!(
+            find_profile(&ini, "broken"),
+            Err(InvalidConfig::MissingFields(f)) if f == "username"
+        ));
+    }
+
+    #[test]
+    fn unknown_profile_is_none() {
+        let ini = Ini::from_string(PROFILES).unwrap();
+        assert!(find_profile(&ini, "nothing").unwrap().is_none());
+    }
 }

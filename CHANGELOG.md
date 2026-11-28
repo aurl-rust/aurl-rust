@@ -5,12 +5,14 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
-- Enable the pstack Claude Code plugin for the project (pinned commit, no auto-update); CLAUDE.md defines how it fits the existing skills and review flow, and the Claude workflows disable it
+- Remove the Claude review, review reply and auto-merge workflows; pull requests are reviewed and merged by hand
+- Run CodeQL on pushes to `main` and weekly instead of on every pull request
+- Enable the pstack Claude Code plugin for the project (pinned commit, no auto-update); CLAUDE.md defines how it fits the existing skills
 - Add property tests (proptest) for callback parsing, the same-origin redirect policy, PKCE challenges and header precedence
 - Add formal verification with Kani for token expiry and the 401 retry loop (`cargo kani`, CI job `kani`)
 - Fix an overflow when the token endpoint returns a huge `expires_in` (debug builds panicked; release builds treated the token as already expired and fetched a new one every time)
 - Correct `rust-version` to 1.88 (the oldest Rust the dependencies build with) and check it in CI (`msrv` job)
-- Dependabot also updates the Rust toolchain (`rust-toolchain.toml`); patch/minor dependency updates and new stable Rust releases are auto-merged
+- Dependabot also updates the Rust toolchain (`rust-toolchain.toml`)
 - Update reqwest 0.11 → 0.13, rand 0.8 → 0.10, sha2 0.10 → 0.11 (and tokio, serde, hyper, etc. through the lockfile)
 - TLS now uses rustls with the OS certificate store (rustls-platform-verifier) instead of native-tls/OpenSSL; OpenSSL is no longer required
 - Error messages include the underlying cause (e.g. `invalid peer certificate: UnknownIssuer`)

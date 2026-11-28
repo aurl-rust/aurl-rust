@@ -6,7 +6,8 @@
 |---|---|---|
 | Dependabot の patch / minor（依存ファイルだけの変更） | Copilot（問題なしと判断した場合） | 条件がそろえば自動 |
 | Dependabot の major | 人 | 人が判断 |
-| それ以外のコード変更 | 人 | 人が承認後にマージ |
+| それ以外のコード変更（`automerge` ラベルあり） | 人 | 承認すれば、条件がそろった時点で自動 |
+| それ以外のコード変更（ラベルなし） | 人 | 人が承認後にマージ |
 
 ## 流れ
 
@@ -20,7 +21,8 @@ PR 作成
  │         C. 要判断 … 「人の判断が必要です: …」と返信、needs-human ラベル（未解決のまま）
  ├─ Review Threads               … Copilot のレビュー済み ＋ 全スレッドに返信があるかを検査
  ├─ 承認                          … 依存ファイルだけの PR は Copilot の承認が有効、それ以外は人の承認が必要
- └─ Dependabot Auto-merge        … Dependabot の patch/minor に自動マージを予約（major は needs-human）
+ ├─ Dependabot Auto-merge        … Dependabot の patch/minor に自動マージを予約（major は needs-human）
+ └─ Label Auto-merge             … `automerge` ラベルを付けた PR に自動マージを予約（外すと取り消し）
        ↓
  ルールセットの条件（必須チェック成功・全会話の解決・承認 1 件）を満たした時点で GitHub がマージ
 ```
@@ -31,7 +33,8 @@ PR 作成
 - Copilot の承認が数えられるのは、変更ファイルがすべて依存ファイル（`Cargo.toml` / `Cargo.lock` / `.github/workflows/*.yml`）の PR だけです。
   Copilot は PR 側のブランチの指示ファイル（`copilot-instructions.md`）を読むため、指示ファイルを書き換える PR で承認を誘導されないよう、この制限をかけています。
 - Dependabot の PR では Claude はコードを変更しません。修正が要る指摘は C になります。
-- フォークからの PR では Review Address は動きません。
+- フォークからの PR では Review Address と Label Auto-merge は動きません。
+- 通常の PR を自動でマージさせたいときは、作成時か途中で `automerge` ラベルを付けます。人の承認は引き続き必要です。
 
 ## 初回だけ必要な設定（リポジトリ管理者）
 
@@ -50,7 +53,7 @@ PR 作成
    - Require status checks to pass（必須にするチェック）:
      - `build (x86_64-apple-darwin)` / `build (aarch64-apple-darwin)` / `build (x86_64-pc-windows-gnu)`
      - `review-threads`
-4. **ラベル**: `needs-human` と `dependencies` を作成しておく
+4. **ラベル**: `needs-human`・`dependencies`・`automerge` を作成しておく
 5. **GitHub Copilot コードレビュー**を Organization（aurl-rust）で使えるようにする
    - Organization の Copilot ポリシーでコードレビューを有効にする
    - **Dependabot など Bot が作った PR のレビュー費用は Organization に直接請求される**ため、

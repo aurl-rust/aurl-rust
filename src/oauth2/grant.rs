@@ -1,0 +1,245 @@
+use std::time::Duration;
+
+use log::{info, warn};
+use reqwest::header::USER_AGENT;
+use reqwest::{Client, RequestBuilder, Url};
+
+use super::config::{Grant, OAuth2Config};
+use super::pkce::{random_state, Pkce, CHALLENGE_METHOD};
+use super::token::AccessToken;
+use super::AccessTokenError;
+use crate::authserver::{AuthCodeServer, Callback};
+use crate::version;
+
+impl OAuth2Config {
+    pub async fn get_access_token(
+        &self,
+        http: &Client,
+        timeout: Duration,
+        callback_port: Option<u16>,
+    ) -> Result<AccessToken, AccessTokenError> {
+        let req = match &self.grant {
+            Grant::Password { username, password } => self.token_request(http).form(&[
+                ("grant_type", "password"),
+                ("scope", self.scopes.as_str()),
+                ("username", username.as_str()),
+                ("password", password.as_str()),
+            ]),
+            Grant::ClientCredentials => self.token_request(http).form(&[
+                ("grant_type", "client_credentials"),
+                ("scope", self.scopes.as_str()),
+            ]),
+            Grant::AuthorizationCode {
+                auth_endpoint,
+                redirect,
+            } => self.authorization_code_request(http, auth_endpoint, redirect, callback_port)?,
+        };
+
+        let res = req.timeout(timeout).send().await?.error_for_status()?;
+        res.json().await.map_err(AccessTokenError::HttpError)
+    }
+
+    fn token_request(&self, http: &Client) -> RequestBuilder {
+        http.post(&self.token_endpoint)
+            .basic_auth(&self.client_id, self.client_secret.as_ref())
+            .header(
+                USER_AGENT,
+                self.default_user_agent
+                    .clone()
+                    .unwrap_or_else(version::name),
+            )
+    }
+
+    // 認可コードフロー（PKCE）: ブラウザで認可 → Callback で code を受け取る → トークンリクエストを作る
+    fn authorization_code_request(
+        &self,
+        http: &Client,
+        auth_endpoint: &str,
+        redirect: &str,
+        callback_port: Option<u16>,
+    ) -> Result<RequestBuilder, AccessTokenError> {
+        // redirect URL（--callback-port 指定時はポートを差し替えたもの）から待ち受けるポートとパスを決める。
+        // 認可リクエスト・トークンリクエストにも同じ URL を使う
+        let redirect = callback_redirect(redirect, callback_port)?;
+        let (port, path) = callback_addr(&redirect)?;
+        let pkce = Pkce::generate();
+        let state = random_state();
+
+        // 1. 認可リクエストの URL を作り、ブラウザで開く
+        let url = authorization_url(
+            auth_endpoint,
+            &self.client_id,
+            &self.scopes,
+            &state,
+            &redirect,
+            &pkce,
+        )?;
+        info!("{}", url);
+        if let Err(e) = webbrowser::open(url.as_str()) {
+            warn!("can not open browser ({}). open the URL above manually.", e);
+        }
+
+        // 2. Callback で認可コードを受け取り、state を照合する
+        let callback = AuthCodeServer::new(port, path)
+            .receive()
+            .map_err(AccessTokenError::AuthorizationFailed)?;
+        let code = verify_callback(callback, &state)?;
+
+        // 3. 認可コードをトークンエンドポイントへ送る
+        Ok(self
+            .token_request(http)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .form(&[
+                ("code", code.as_str()),
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", redirect.as_str()),
+                ("code_verifier", pkce.verifier.as_str()),
+            ]))
+    }
+}
+
+fn authorization_url(
+    auth_endpoint: &str,
+    client_id: &str,
+    scopes: &str,
+    state: &str,
+    redirect: &Url,
+    pkce: &Pkce,
+) -> Result<Url, AccessTokenError> {
+    let mut url = Url::parse(auth_endpoint).map_err(|e| {
+        AccessTokenError::InvalidConfig(format!("auth_server_auth_endpoint: {}", e))
+    })?;
+    url.query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", client_id)
+        .append_pair("scope", scopes)
+        .append_pair("state", state)
+        .append_pair("redirect_uri", redirect.as_str())
+        .append_pair("code_challenge", &pkce.challenge)
+        .append_pair("code_challenge_method", CHALLENGE_METHOD);
+    Ok(url)
+}
+
+// Callback の state が認可リクエストで送ったものと一致するかを確かめる（CSRF 対策, RFC 6749 10.12）
+fn verify_callback(callback: Callback, expected_state: &str) -> Result<String, AccessTokenError> {
+    match callback {
+        Callback::Error(e) => Err(AccessTokenError::AuthorizationFailed(e)),
+        Callback::Code { code, state } => {
+            if state.as_deref() == Some(expected_state) {
+                Ok(code)
+            } else {
+                Err(AccessTokenError::AuthorizationFailed(
+                    "state mismatch in callback".to_string(),
+                ))
+            }
+        }
+    }
+}
+
+// redirect URL を解析し、--callback-port が指定されていればポートを差し替える
+fn callback_redirect(redirect: &str, port: Option<u16>) -> Result<Url, AccessTokenError> {
+    let mut url = Url::parse(redirect)
+        .map_err(|e| AccessTokenError::InvalidConfig(format!("redirect: {}", e)))?;
+    if let Some(port) = port {
+        url.set_port(Some(port)).map_err(|_| {
+            AccessTokenError::InvalidConfig("redirect: can not set port".to_string())
+        })?;
+    }
+    Ok(url)
+}
+
+// redirect URL から Callback サーバーの (ポート, パス) を取り出す。
+// ポート省略時はスキームの既定ポート（http: 80 / https: 443）
+fn callback_addr(redirect: &Url) -> Result<(u16, String), AccessTokenError> {
+    let port = redirect
+        .port_or_known_default()
+        .ok_or_else(|| AccessTokenError::InvalidConfig("redirect: unknown port".to_string()))?;
+    Ok((port, redirect.path().to_string()))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn callback_addr_from_redirect() {
+        let url = callback_redirect("http://localhost:8080/callback", None).unwrap();
+        assert_eq!(
+            callback_addr(&url).unwrap(),
+            (8080, "/callback".to_string())
+        );
+    }
+
+    #[test]
+    fn callback_addr_default_port_and_root_path() {
+        let url = callback_redirect("http://localhost", None).unwrap();
+        assert_eq!(callback_addr(&url).unwrap(), (80, "/".to_string()));
+    }
+
+    #[test]
+    fn callback_port_overrides_redirect_uri() {
+        let url = callback_redirect("http://localhost:8080/callback?x=1", Some(9000)).unwrap();
+        assert_eq!(url.as_str(), "http://localhost:9000/callback?x=1");
+        assert_eq!(
+            callback_addr(&url).unwrap(),
+            (9000, "/callback".to_string())
+        );
+    }
+
+    #[test]
+    fn invalid_redirect_is_config_error() {
+        assert!(callback_redirect("not a url", None).is_err());
+    }
+
+    #[test]
+    fn authorization_url_has_all_parameters() {
+        let pkce = Pkce::generate();
+        let redirect = Url::parse("http://localhost:8080/cb").unwrap();
+        let url = authorization_url(
+            "https://auth.example.com/authorize?audience=api",
+            "cid",
+            "openid profile",
+            "st",
+            &redirect,
+            &pkce,
+        )
+        .unwrap();
+        let q: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        let get = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("audience"), Some("api"));
+        assert_eq!(get("response_type"), Some("code"));
+        assert_eq!(get("scope"), Some("openid profile"));
+        assert_eq!(get("state"), Some("st"));
+        assert_eq!(get("redirect_uri"), Some("http://localhost:8080/cb"));
+        assert_eq!(get("code_challenge"), Some(pkce.challenge.as_str()));
+        assert_eq!(get("code_challenge_method"), Some("S256"));
+    }
+
+    #[test]
+    fn matching_state_returns_code() {
+        let cb = Callback::Code {
+            code: "c".to_string(),
+            state: Some("s".to_string()),
+        };
+        assert_eq!(verify_callback(cb, "s").unwrap(), "c");
+    }
+
+    #[test]
+    fn mismatched_or_missing_state_is_rejected() {
+        let wrong = Callback::Code {
+            code: "c".to_string(),
+            state: Some("other".to_string()),
+        };
+        assert!(verify_callback(wrong, "s").is_err());
+        let missing = Callback::Code {
+            code: "c".to_string(),
+            state: None,
+        };
+        assert!(verify_callback(missing, "s").is_err());
+    }
+
+    #[test]
+    fn error_callback_is_rejected() {
+        assert!(verify_callback(Callback::Error("access_denied".to_string()), "s").is_err());
+    }
+}

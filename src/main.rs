@@ -28,6 +28,10 @@ async fn main() {
             error!("Profile not found: {}", profile);
             exit(1);
         }
+        Err(AppError::Cache(e)) => {
+            error!("Token cache error: {}", e);
+            exit(1);
+        }
         Err(AppError::InvalidOption(e)) => {
             error!("Invalid option: {}", e);
             exit(1);

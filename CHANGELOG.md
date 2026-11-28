@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Add property tests (proptest) for callback parsing, the same-origin redirect policy, PKCE challenges and header precedence
 - Add formal verification with Kani for token expiry and the 401 retry loop (`cargo kani`, CI job `kani`)
 - Fix an overflow when the token endpoint returns a huge `expires_in` (debug builds panicked; release builds treated the token as already expired and fetched a new one every time)
 - Correct `rust-version` to 1.88 (the oldest Rust the dependencies build with) and check it in CI (`msrv` job)

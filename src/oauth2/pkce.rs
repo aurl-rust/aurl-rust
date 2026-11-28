@@ -42,6 +42,18 @@ pub fn random_state() -> String {
 #[cfg(test)]
 mod test {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        // RFC 7636 4.1 の文字・長さの verifier なら、challenge は常に 43 文字の base64url（パディングなし）
+        #[test]
+        fn challenge_is_43_url_safe_chars(verifier in "[A-Za-z0-9._~-]{43,128}") {
+            let c = challenge(&verifier);
+            prop_assert_eq!(c.len(), 43);
+            prop_assert!(c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+            prop_assert_eq!(c, challenge(&verifier));
+        }
+    }
 
     #[test]
     fn rfc7636_appendix_b() {

@@ -105,6 +105,31 @@ fn parse_request_line(line: &str, expected_path: &str) -> Option<Callback> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use proptest::prelude::*;
+    use reqwest::Url;
+
+    proptest! {
+        // どんなリクエスト行でも panic しない（ブラウザ以外からも接続されうる）
+        #[test]
+        fn any_request_line_never_panics(line in "\\PC{0,200}", path in "/\\PC{0,20}") {
+            let _ = parse_request_line(&line, &path);
+        }
+
+        // code と state は、どんな文字を含んでもエンコード前の値に戻る
+        #[test]
+        fn code_and_state_round_trip(code in "\\PC{0,40}", state in prop::option::of("\\PC{0,40}")) {
+            let mut url = Url::parse("http://localhost/callback").unwrap();
+            url.query_pairs_mut().append_pair("code", &code);
+            if let Some(state) = &state {
+                url.query_pairs_mut().append_pair("state", state);
+            }
+            let line = format!("GET {}?{} HTTP/1.1", url.path(), url.query().unwrap_or(""));
+            prop_assert_eq!(
+                parse_request_line(&line, "/callback"),
+                Some(Callback::Code { code, state })
+            );
+        }
+    }
 
     fn code(code: &str, state: Option<&str>) -> Option<Callback> {
         Some(Callback::Code {

@@ -1,7 +1,7 @@
 use log::{debug, warn};
 use reqwest::{Client, StatusCode};
 
-use crate::oauth2::{OAuth2Config, TokenCache};
+use crate::oauth2::{AccessTokenError, OAuth2Config, TokenCache};
 use crate::output::{Curl, Output, Type};
 use crate::request::error::RequestError;
 use crate::request::modifier::{RequestModifier, auth_header, body, headers, timeout};
@@ -30,6 +30,9 @@ impl Dispatcher {
         loop {
             let mut token = match self.cache.load(&settings.profile, &fingerprint) {
                 Some(t) => t,
+                None if !settings.auth.interactive && oauth2.signs_in_with_browser() => {
+                    return Err(RequestError::OAuth(AccessTokenError::InteractionRequired));
+                }
                 None => oauth2
                     .get_access_token(
                         &self.clients.internal,
@@ -252,6 +255,107 @@ mod secret_resolution {
         );
         assert_eq!(count(&received, "POST /token"), 1);
         assert_eq!(count(&received, "GET /api"), 2);
+    }
+}
+
+#[cfg(test)]
+mod non_interactive {
+    use super::*;
+    use crate::oauth2::{AccessTokenError, Grant};
+    use crate::options::Opts;
+    use crate::secret::SecretRef;
+    use crate::test_support::{TempDir, bind, client, serve};
+    use clap::Parser;
+    use std::time::Duration;
+
+    const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
+
+    fn config(grant: Grant, base: &str) -> OAuth2Config {
+        OAuth2Config {
+            grant,
+            token_endpoint: format!("{}/token", base),
+            client_id: "abc".to_string(),
+            client_secret: Some(SecretRef::Literal("s3cret".to_string())),
+            scopes: "read".to_string(),
+            default_content_type: None,
+            default_user_agent: None,
+            default_auth_header_template: None,
+        }
+    }
+
+    fn browser_grant(base: &str) -> Grant {
+        Grant::AuthorizationCode {
+            auth_endpoint: format!("{}/authorize", base),
+            redirect: "http://127.0.0.1:0/callback".to_string(),
+        }
+    }
+
+    async fn send(
+        dispatcher: &Dispatcher,
+        base: &str,
+        config: &OAuth2Config,
+        flags: &[&str],
+    ) -> Result<Response, RequestError> {
+        let url = format!("{}/api", base);
+        let mut argv = vec!["aurl", "-p", "dev"];
+        argv.extend_from_slice(flags);
+        argv.push(&url);
+        let settings = Settings::resolve(Opts::try_parse_from(argv).unwrap(), config).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), dispatcher.send(&settings, config))
+            .await
+            .expect("must not wait for a sign-in")
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_needs_a_browser_stops_before_any_request() {
+        let (listener, base) = bind();
+        let received = serve(listener, vec![("/api".into(), 200, "{}".into())]);
+        let dir = TempDir::new("non-interactive-browser");
+        let dispatcher = Dispatcher {
+            clients: Clients {
+                internal: client(),
+                api: client(),
+            },
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+        let config = config(browser_grant(&base), &base);
+
+        let failure = send(&dispatcher, &base, &config, &["--non-interactive"]).await;
+
+        assert!(
+            matches!(
+                failure,
+                Err(RequestError::OAuth(AccessTokenError::InteractionRequired))
+            ),
+            "{:?}",
+            failure.err()
+        );
+        assert!(received.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn grants_without_a_browser_are_not_affected() {
+        let (listener, base) = bind();
+        serve(
+            listener,
+            vec![
+                ("/token".into(), 200, TOKEN.into()),
+                ("/api".into(), 200, "{}".into()),
+            ],
+        );
+        let dir = TempDir::new("non-interactive-machine");
+        let dispatcher = Dispatcher {
+            clients: Clients {
+                internal: client(),
+                api: client(),
+            },
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+        let config = config(Grant::ClientCredentials, &base);
+
+        let sent = send(&dispatcher, &base, &config, &["--non-interactive"]).await;
+
+        assert!(matches!(sent, Ok(Response::Dispatched(_))), "{:?}", sent);
     }
 }
 

@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 use reqwest::{Client, ClientBuilder, StatusCode};
@@ -7,10 +7,13 @@ use reqwest::{Client, ClientBuilder, StatusCode};
 use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, discover, validate};
 use crate::init::{InitError, Stores, read_secret_from_stdin};
-use crate::oauth2::{ConfigError, Endpoints, OAuth2Config, TokenCache, needs_discovery};
+use crate::oauth2::{
+    AccessTokenError, ConfigError, Endpoints, OAuth2Config, TokenCache, needs_discovery,
+};
 use crate::options::{Command, InitOpts, Opts};
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
+use crate::report::{self, Format};
 use crate::request::{Clients, Dispatcher, RequestError, Response, same_origin_redirect_policy};
 use crate::settings::{InitSettings, Settings, SettingsError};
 
@@ -49,6 +52,18 @@ pub mod exit_code {
     pub const SUCCESS: i32 = 0;
     pub const ERROR: i32 = 1;
     pub const HTTP_ERROR: i32 = 22;
+    pub const AUTH_REQUIRED: i32 = 3;
+}
+
+impl AppError {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired)) => {
+                exit_code::AUTH_REQUIRED
+            }
+            _ => exit_code::ERROR,
+        }
+    }
 }
 
 impl Outcome {
@@ -254,6 +269,7 @@ async fn run_request(
         timeout,
     };
 
+    let started = Instant::now();
     let sent = send_refreshing_stale_endpoint(&dispatcher, &settings, &config, &refresh)
         .await
         .map_err(AppError::RequestError)?;
@@ -261,17 +277,25 @@ async fn run_request(
         Response::Dispatched(res) => {
             let status = res.status();
             debug!("status: {}", status);
+            let headers = res.headers().clone();
             let body = res
                 .text()
                 .await
                 .map_err(|e| AppError::RequestError(RequestError::Http(e)))?;
+            let body = match settings.format {
+                Format::Plain => body,
+                Format::Json => report::response(status, &headers, &body, started.elapsed()),
+            };
             Ok(Outcome {
                 body,
                 status: Some(status),
             })
         }
         Response::SnippetGenerated(snippet) => Ok(Outcome {
-            body: snippet,
+            body: match settings.format {
+                Format::Plain => snippet,
+                Format::Json => report::snippet(&snippet),
+            },
             status: None,
         }),
     }
@@ -286,6 +310,15 @@ mod test {
             body: String::new(),
             status: status.map(|s| StatusCode::from_u16(s).unwrap()),
         }
+    }
+
+    #[test]
+    fn a_missing_sign_in_has_its_own_exit_code() {
+        let needs_sign_in =
+            AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired));
+        assert_eq!(needs_sign_in.exit_code(), exit_code::AUTH_REQUIRED);
+        let other = AppError::RequestError(RequestError::InvalidHeader("x".into()));
+        assert_eq!(other.exit_code(), exit_code::ERROR);
     }
 
     #[test]

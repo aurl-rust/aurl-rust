@@ -18,6 +18,7 @@ mod options;
 mod output;
 mod paths;
 mod profile;
+mod report;
 mod request;
 mod secret;
 mod settings;
@@ -25,14 +26,19 @@ mod settings;
 mod test_support;
 mod version;
 
+fn print_line(line: &str) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "{}", line).and_then(|_| stdout.flush())
+}
+
 #[tokio::main]
 async fn main() {
     let command = options::parse_command();
     logger::init_logger(command.verbose());
+    let json = command.json();
     match cli::execute(command).await {
         Ok(outcome) => {
-            let mut stdout = std::io::stdout();
-            if let Err(e) = writeln!(stdout, "{}", outcome.body).and_then(|_| stdout.flush()) {
+            if let Err(e) = print_line(&outcome.body) {
                 error!("can not write output: {}", e);
                 exit(cli::exit_code::ERROR);
             }
@@ -40,7 +46,10 @@ async fn main() {
         }
         Err(e) => {
             error!("{}", e);
-            exit(cli::exit_code::ERROR);
+            if json && let Err(write_error) = print_line(&report::error(&e)) {
+                error!("can not write output: {}", write_error);
+            }
+            exit(e.exit_code());
         }
     }
 }

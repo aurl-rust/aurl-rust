@@ -1,5 +1,4 @@
 use std::fmt::Display;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use log::{debug, warn};
@@ -8,7 +7,7 @@ use reqwest::{Client, StatusCode};
 use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, discover, validate};
 use crate::init::{InitError, Stores, read_secret_from_stdin};
-use crate::oauth2::{Endpoints, OAuth2Config, TokenCache, needs_discovery};
+use crate::oauth2::{ConfigError, Endpoints, OAuth2Config, TokenCache, needs_discovery};
 use crate::options::{Command, InitOpts, Opts};
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
@@ -18,7 +17,7 @@ use crate::settings::{InitSettings, Settings, SettingsError};
 #[derive(Debug)]
 pub enum AppError {
     Paths(PathsError),
-    ProfileNotFound { name: String, dir: PathBuf },
+    Config(ConfigError),
     Profile(ProfileError),
     Init(InitError),
     Discovery(DiscoveryError),
@@ -30,13 +29,7 @@ impl Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AppError::Paths(e) => write!(f, "{}", e),
-            AppError::ProfileNotFound { name, dir } => write!(
-                f,
-                "Profile not found: {} (looked for {}). Create it with `aurl init --auth-server <URL> --client-id <ID> -p {}`",
-                name,
-                dir.join(format!("{}.toml", name)).display(),
-                name
-            ),
+            AppError::Config(e) => write!(f, "{}", e),
             AppError::Profile(e) => write!(f, "{}", e),
             AppError::Init(e) => write!(f, "{}", e),
             AppError::Discovery(e) => write!(f, "{}", e),
@@ -229,16 +222,12 @@ async fn execute_request(opts: Opts) -> Result<Outcome, AppError> {
 async fn run_request(opts: Opts, paths: &ConfigPaths, client: Client) -> Result<Outcome, AppError> {
     debug!("{:?}", opts);
     let data = ProfileStore::new(paths.profiles_dir())
-        .read(&opts.profile)
-        .map_err(AppError::Profile)?
-        .ok_or_else(|| AppError::ProfileNotFound {
-            name: opts.profile.clone(),
-            dir: paths.profiles_dir(),
-        })?;
+        .require(&opts.profile)
+        .map_err(AppError::Profile)?;
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let timeout = Duration::from_secs(opts.timeout);
     let (endpoints, origin) = endpoints_for(&data, &client, &auth_servers, timeout).await?;
-    let config = OAuth2Config::from_profile(&data, &endpoints).map_err(AppError::Profile)?;
+    let config = OAuth2Config::from_profile(&data, &endpoints).map_err(AppError::Config)?;
     let settings = Settings::resolve(opts, &config).map_err(AppError::InvalidOption)?;
     let cache = TokenCache::new(paths.token_dir());
     let dispatcher = Dispatcher { client, cache };

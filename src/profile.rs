@@ -12,12 +12,10 @@ use crate::secret::SecretRef;
 pub enum ProfileError {
     InvalidName(String),
     Exists(String),
-    NotFound(String),
+    NotFound { name: String, file: PathBuf },
     Io(String),
     Syntax(String),
     InvalidField { key: String, message: String },
-    MissingField(String),
-    InvalidGrantType(String),
 }
 
 impl Display for ProfileError {
@@ -29,18 +27,18 @@ impl Display for ProfileError {
                 s, MAX_NAME_LEN
             ),
             ProfileError::Exists(s) => write!(f, "Profile already exists: {}", s),
-            ProfileError::NotFound(s) => write!(f, "Profile not found: {}", s),
+            ProfileError::NotFound { name, file } => write!(
+                f,
+                "Profile not found: {} (looked for {}). Create it with `aurl init --auth-server <URL> --client-id <ID> -p {}`",
+                name,
+                file.display(),
+                name
+            ),
             ProfileError::Io(s) => write!(f, "{}", s),
             ProfileError::Syntax(s) => write!(f, "Invalid profile (TOML syntax): {}", s),
             ProfileError::InvalidField { key, message } => {
                 write!(f, "Invalid profile: `{}` {}", key, message)
             }
-            ProfileError::MissingField(s) => write!(
-                f,
-                "Missing Configuration Field. Check Your Profile Configuration: {}",
-                s
-            ),
-            ProfileError::InvalidGrantType(s) => write!(f, "Invalid GrantType: {}", s),
         }
     }
 }
@@ -287,6 +285,14 @@ impl ProfileStore {
         }
     }
 
+    pub fn require(&self, name: &str) -> Result<ProfileData, ProfileError> {
+        let file = self.file(name)?;
+        self.read(name)?.ok_or_else(|| ProfileError::NotFound {
+            name: name.to_string(),
+            file,
+        })
+    }
+
     pub fn create(&self, name: &str, header: &str, changes: &[Change]) -> Result<(), ProfileError> {
         let file = self.file(name)?;
         let mut doc = DocumentMut::new();
@@ -302,7 +308,10 @@ impl ProfileStore {
         let file = self.file(name)?;
         let text = fs::read_to_string(&file).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                ProfileError::NotFound(name.to_string())
+                ProfileError::NotFound {
+                    name: name.to_string(),
+                    file: file.clone(),
+                }
             } else {
                 ProfileError::Io(format!("{}: {}", file.display(), e))
             }
@@ -467,7 +476,24 @@ mod test {
         assert_eq!(
             t.store
                 .update("nope", &[Change::set(ProfileKey::ClientId, "a")]),
-            Err(ProfileError::NotFound("nope".into()))
+            Err(ProfileError::NotFound {
+                name: "nope".into(),
+                file: t.path("nope.toml")
+            })
+        );
+    }
+
+    #[test]
+    fn a_missing_profile_is_reported_with_the_file_and_how_to_create_it() {
+        let t = TempStore::new("require");
+        t.store.create("here", "", &[]).unwrap();
+        assert!(t.store.require("here").is_ok());
+        let message = t.store.require("nope").unwrap_err().to_string();
+        assert!(message.contains(&t.path("nope.toml").display().to_string()));
+        assert!(message.contains("aurl init --auth-server <URL> --client-id <ID> -p nope"));
+        assert_eq!(
+            t.store.require("../x"),
+            Err(ProfileError::InvalidName("../x".to_string()))
         );
     }
 

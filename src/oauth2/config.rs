@@ -1,6 +1,27 @@
+use std::fmt::Display;
+
 use crate::digest::sha256_hex;
-use crate::profile::{ProfileData, ProfileError};
+use crate::profile::ProfileData;
 use crate::secret::SecretRef;
+
+#[derive(Debug, PartialEq)]
+pub enum ConfigError {
+    MissingField(String),
+    InvalidGrantType(String),
+}
+
+impl Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::MissingField(s) => write!(
+                f,
+                "Missing Configuration Field. Check Your Profile Configuration: {}",
+                s
+            ),
+            ConfigError::InvalidGrantType(s) => write!(f, "Invalid GrantType: {}", s),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct OAuth2Config {
@@ -105,10 +126,10 @@ impl OAuth2Config {
     pub fn from_profile(
         data: &ProfileData,
         discovered: &Endpoints,
-    ) -> Result<OAuth2Config, ProfileError> {
-        let missing = |key: &str| ProfileError::MissingField(key.to_string());
+    ) -> Result<OAuth2Config, ConfigError> {
+        let missing = |key: &str| ConfigError::MissingField(key.to_string());
         let missing_endpoint = |key: &str| {
-            ProfileError::MissingField(match data.auth_server.as_deref() {
+            ConfigError::MissingField(match data.auth_server.as_deref() {
                 Some(server) => format!(
                     "{} (the metadata of {} has none; set it in the profile)",
                     key, server
@@ -134,7 +155,7 @@ impl OAuth2Config {
                     .ok_or_else(|| missing_endpoint("auth_server_auth_endpoint"))?,
                 redirect: required(&data.redirect, "redirect")?,
             },
-            None => return Err(ProfileError::InvalidGrantType(grant_type)),
+            None => return Err(ConfigError::InvalidGrantType(grant_type)),
         };
 
         Ok(OAuth2Config {
@@ -158,7 +179,7 @@ impl OAuth2Config {
 mod test {
     use super::*;
 
-    fn load(toml: &str, discovered: &Endpoints) -> Result<OAuth2Config, ProfileError> {
+    fn load(toml: &str, discovered: &Endpoints) -> Result<OAuth2Config, ConfigError> {
         OAuth2Config::from_profile(&ProfileData::parse(toml).unwrap(), discovered)
     }
 
@@ -200,7 +221,7 @@ mod test {
         );
         assert!(matches!(
             load(&with("grant_type = \"password\"\nusername = \"u\""), &none()),
-            Err(ProfileError::MissingField(f)) if f == "password"
+            Err(ConfigError::MissingField(f)) if f == "password"
         ));
     }
 
@@ -216,7 +237,7 @@ mod test {
         assert!(matches!(c.grant, Grant::AuthorizationCode { .. }));
         assert!(matches!(
             load(&with("grant_type = \"auth\"\nredirect = \"http://localhost/cb\""), &none()),
-            Err(ProfileError::MissingField(f)) if f.starts_with("auth_server_auth_endpoint")
+            Err(ConfigError::MissingField(f)) if f.starts_with("auth_server_auth_endpoint")
         ));
     }
 
@@ -238,7 +259,7 @@ mod test {
     fn common_fields_are_required() {
         assert!(matches!(
             load("grant_type = \"client\"\nclient_id = \"cid\"\nscopes = \"read\"", &none()),
-            Err(ProfileError::MissingField(f)) if f.starts_with("auth_server_token_endpoint")
+            Err(ConfigError::MissingField(f)) if f.starts_with("auth_server_token_endpoint")
         ));
     }
 
@@ -246,10 +267,10 @@ mod test {
     fn unknown_grant_type_is_error() {
         assert!(matches!(
             load(&with("grant_type = \"implicit\""), &none()),
-            Err(ProfileError::InvalidGrantType(_))
+            Err(ConfigError::InvalidGrantType(_))
         ));
         assert!(
-            matches!(load(COMMON, &none()), Err(ProfileError::MissingField(f)) if f == "grant_type")
+            matches!(load(COMMON, &none()), Err(ConfigError::MissingField(f)) if f == "grant_type")
         );
     }
 

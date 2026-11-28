@@ -115,7 +115,7 @@ Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, 
 
 ## Rust Version
 
-The project pins Rust `1.60.0` (with `rustfmt` and `clippy` components) in `rust-toolchain.toml`. rustup installs it automatically; run `rustup toolchain install` if it is missing. Dependencies must stay compatible with Rust 1.60 (check a crate's MSRV before adding or upgrading it).
+The toolchain is pinned in `rust-toolchain.toml` (currently `1.100.1`, with `rustfmt` and `clippy`); rustup installs it automatically (`rustup toolchain install` if missing). Dependabot opens a PR when a new stable release is out, and it is auto-merged when CI and Claude Review pass. The crate uses edition 2024 and declares `rust-version` in `Cargo.toml` (the minimum the dependencies require); only the pinned toolchain is tested in CI.
 
 ## Claude Code Harness
 

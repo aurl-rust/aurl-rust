@@ -4,7 +4,7 @@ use reqwest::redirect::Policy;
 pub fn same_origin_redirect_policy() -> Policy {
     //allow redirect to same origin
     Policy::custom(|attempt| {
-        if let Some(prev) = attempt.previous().get(0) {
+        if let Some(prev) = attempt.previous().first() {
             debug!("Redirect to {:?}", attempt.url().origin());
             debug!("Original request Host = {:?}", prev.origin());
             if attempt.previous().len() > 5 {

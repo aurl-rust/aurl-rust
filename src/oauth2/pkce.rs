@@ -1,5 +1,5 @@
-use rand::distributions::Alphanumeric;
 use rand::Rng;
+use rand::distributions::Alphanumeric;
 use sha2::{Digest, Sha256};
 
 /// PKCE（RFC 7636）の code_verifier と code_challenge（S256）
@@ -33,7 +33,7 @@ fn challenge(verifier: &str) -> String {
 
 /// 認可リクエストの state（128bit の乱数）
 pub fn random_state() -> String {
-    let val: [u8; 16] = rand::thread_rng().gen();
+    let val: [u8; 16] = rand::thread_rng().r#gen();
     base64_url::encode(&val)
 }
 
@@ -72,8 +72,9 @@ mod test {
     fn state_is_url_safe_and_random() {
         let a = random_state();
         assert_ne!(a, random_state());
-        assert!(a
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert!(
+            a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
     }
 }

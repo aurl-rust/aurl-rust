@@ -7,8 +7,8 @@ mod timeout;
 
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
 use reqwest::RequestBuilder;
+use reqwest::header::HeaderMap;
 
 use crate::request::error::RequestError;
 

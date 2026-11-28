@@ -5,8 +5,8 @@ use reqwest::{Client, StatusCode};
 
 use crate::oauth2::{CacheError, TokenCache};
 use crate::options::Opts;
-use crate::profile::{read_profile, InvalidConfig as InvalidConfigError, Profile};
-use crate::request::{same_origin_redirect_policy, Dispatcher, RequestError, Response};
+use crate::profile::{InvalidConfig as InvalidConfigError, Profile, read_profile};
+use crate::request::{Dispatcher, RequestError, Response, same_origin_redirect_policy};
 use crate::settings::{Settings, SettingsError};
 
 pub enum AppError {

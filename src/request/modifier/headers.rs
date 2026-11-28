@@ -1,5 +1,5 @@
-use reqwest::header::HeaderMap;
 use reqwest::RequestBuilder;
+use reqwest::header::HeaderMap;
 
 use super::RequestModifier;
 use crate::request::RequestError;

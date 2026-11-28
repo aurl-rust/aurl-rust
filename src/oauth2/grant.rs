@@ -4,10 +4,10 @@ use log::{info, warn};
 use reqwest::header::USER_AGENT;
 use reqwest::{Client, RequestBuilder, Url};
 
-use super::config::{Grant, OAuth2Config};
-use super::pkce::{random_state, Pkce, CHALLENGE_METHOD};
-use super::token::AccessToken;
 use super::AccessTokenError;
+use super::config::{Grant, OAuth2Config};
+use super::pkce::{CHALLENGE_METHOD, Pkce, random_state};
+use super::token::AccessToken;
 use crate::authserver::{AuthCodeServer, Callback};
 use crate::version;
 

@@ -14,7 +14,7 @@
 
 ```
 PR 作成
- ├─ Test (test.yml)              … fmt --check / clippy / test（Rust 1.60.0）
+ ├─ Test (test.yml)              … fmt --check / clippy / test（rust-toolchain.toml の Rust）
  ├─ Claude Review                … PR 作成・再オープン・Ready 時にレビューを 1 件投稿。指示は .github/review-instructions.md
  │    │                            総評に <!-- claude-review verdict=approve|changes --> の判定を入れる
  │    ├─ Review Address (Claude) … レビュー投稿をきっかけに、未解決スレッドを 1 件ずつ処理

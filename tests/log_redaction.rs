@@ -170,10 +170,12 @@ fn verbose(url: &str) -> Vec<&str> {
     args
 }
 
-fn assert_secrets_were_sent(request: &str) {
-    for secret in ["SECRET-H", "SECRET-K", "SECRET-D", "SECRET-Q", "SECRET-T"] {
-        assert!(request.contains(secret), "{secret} not sent:\n{request}");
-    }
+fn assert_values_were_sent(request: &str) {
+    let missing: Vec<&str> = ["SECRET-H", "SECRET-K", "SECRET-D", "SECRET-Q", "SECRET-T"]
+        .into_iter()
+        .filter(|value| !request.contains(value))
+        .collect();
+    assert!(missing.is_empty(), "not sent: {missing:?}");
 }
 
 fn api_url(base: &str) -> String {
@@ -189,7 +191,7 @@ fn client_credentials_logs_no_secret() {
 
     run.assert_no_secret(0);
     assert_eq!(run.stdout, "ok\n");
-    assert_secrets_were_sent(&server.requests()[1]);
+    assert_values_were_sent(&server.requests()[1]);
     for expected in ["200", "/api?access_token=<redacted>", "set-cookie"] {
         assert!(run.stderr.contains(expected), "{}", run.stderr);
     }

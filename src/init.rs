@@ -518,6 +518,14 @@ mod test {
     }
 
     #[test]
+    fn plan_takes_the_client_secret_only_from_its_argument() {
+        let mut s = settings();
+        s.client_secret = Some(SecretInput::Env("FROM_SETTINGS".to_string()));
+        let p = plan_ok(&s, &metadata(), None);
+        assert!(!p.changes.iter().any(|c| c.key == ProfileKey::ClientSecret));
+    }
+
+    #[test]
     fn pointing_an_existing_profile_at_another_server_warns_that_credentials_are_kept() {
         let existing = ProfileData::parse(
             "auth_server = \"https://old.example.com\"\ngrant_type = \"client_credentials\"\nclient_id = \"a\"\nscopes = \"s\"\n",

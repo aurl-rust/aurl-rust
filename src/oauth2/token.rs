@@ -114,7 +114,7 @@ mod test {
     use crate::test_support::TempDir;
 
     fn temp_cache(name: &str) -> (TokenCache, TempDir) {
-        let dir = TempDir::new(&format!("token-{}", name));
+        let dir = TempDir::new(name);
         (TokenCache::new(dir.path().to_path_buf()), dir)
     }
 

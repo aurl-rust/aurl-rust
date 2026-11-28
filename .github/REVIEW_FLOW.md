@@ -5,7 +5,7 @@
 
 | PR の種類 | 承認するのは | マージ |
 |---|---|---|
-| Dependabot の patch / minor（依存ファイルだけの変更） | github-actions（Claude の判定が approve の場合） | 条件がそろえば自動 |
+| Dependabot の patch / minor（依存ファイルだけの変更。Rust の新しい安定版への更新を含む） | github-actions（Claude の判定が approve の場合） | 条件がそろえば自動 |
 | Dependabot の major | 人 | 人が判断 |
 | それ以外のコード変更（`automerge` ラベルあり） | 人 | 承認すれば、条件がそろった時点で自動 |
 | それ以外のコード変更（ラベルなし） | 人 | 人が承認後にマージ |
@@ -39,7 +39,7 @@ PR 作成
 - Dependabot Approve は `workflow_run` で動くため、常にデフォルトブランチ側の定義が使われます。
   承認するのは次をすべて満たす場合だけです。PR 側でワークフローを書き換えて自分の PR を承認させることはできません。
   - 作成者が `dependabot[bot]`
-  - 変更ファイルがすべて `Cargo.toml` / `Cargo.lock` / `.github/workflows/*.yml`
+  - 変更ファイルがすべて `Cargo.toml` / `Cargo.lock` / `rust-toolchain.toml` / `.github/workflows/*.yml`
   - `needs-human` ラベルがない
   - 最新コミットに対する Claude のレビューの判定が `approve`（[must] / [should] の指摘なし）
 - Dependabot の PR では Claude はコードを変更しません。修正が要る指摘は C になります。
@@ -49,6 +49,20 @@ PR 作成
   API で確認します。無ければ予約せず、PR にコメントします（ルールセットだけを見ます。旧来の Branch protection rules は保護なしと判定されます）。
 - フォークからの PR では Claude Review・Review Address・Label Auto-merge は動きません。
 - 通常の PR を自動でマージさせたいときは、作成時か途中で `automerge` ラベルを付けます。人の承認は引き続き必要です。
+
+## 依存と Rust の自動更新
+
+Dependabot（`.github/dependabot.yml`）が毎週、次の更新 PR を `main` 向けに作ります。
+
+| 対象 | まとめ方 | マージ |
+|---|---|---|
+| Cargo の依存（`Cargo.toml` / `Cargo.lock`） | patch / minor は 1 つの PR にまとめる | patch / minor は自動、major は `needs-human` |
+| GitHub Actions | patch / minor は 1 つの PR にまとめる | 同上 |
+| Rust（`rust-toolchain.toml`） | 新しい安定版ごとに 1 つの PR | 自動（CI と Claude Review が通れば） |
+
+- 新しい Rust で lint の指摘が増えると、CI（clippy `-D warnings`）が失敗してマージされません。その PR で指摘を直します。
+- 依存の更新で、より新しい Rust が必要になると `msrv` が失敗します。`Cargo.toml` の `rust-version` を上げてください。
+- エディションの変更（2024 → 次）は自動では行いません。
 
 ## 初回だけ必要な設定（リポジトリ管理者）
 
@@ -69,6 +83,7 @@ PR 作成
    - Require status checks to pass（必須にするチェック）:
      - `build (x86_64-apple-darwin)` / `build (aarch64-apple-darwin)` / `build (x86_64-pc-windows-gnu)`
      - `review-threads`
+     - `msrv`（`Cargo.toml` の `rust-version` で `cargo check` が通るか）
 5. **ラベル**: `needs-human`・`dependencies`・`automerge`・`re-review` を作成しておく
 6. **Claude GitHub App** がこのリポジトリにインストールされていること
 

@@ -20,3 +20,11 @@ updates:
     groups:
       actions-minor-patch:
         update-types: [minor, patch]
+
+  # rust-toolchain.toml の Rust（新しい安定版が出たら更新）
+  - package-ecosystem: rust-toolchain
+    directory: /
+    target-branch: main
+    schedule:
+      interval: weekly
+    labels: [dependencies]

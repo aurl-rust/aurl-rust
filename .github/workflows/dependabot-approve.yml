@@ -39,7 +39,7 @@ jobs:
 
           # 変更ファイルがすべて依存ファイルであること
           others=$(gh api "repos/$REPO/pulls/$pr/files" --paginate --jq '.[].filename' \
-            | grep -Ev '^(Cargo\.toml|Cargo\.lock|\.github/workflows/[^/]+\.yml)$' || true)
+            | grep -Ev '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/[^/]+\.yml)$' || true)
           if [ -n "$others" ]; then echo "依存ファイル以外の変更があるため承認しません:"; echo "$others"; exit 0; fi
 
           # 最新コミットに対する Claude のレビューが approve 判定であること

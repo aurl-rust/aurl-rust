@@ -41,7 +41,7 @@ GitHub リポジトリに「Claude Review がレビュー → Review Address が
 - レビュー指示は**ベースブランチ側**のファイルを読む（`git show origin/<base>:...`）。PR 側で書き換えても判定を誘導できない
 - event は常に `COMMENT`。承認は別のワークフローが条件を検査して行う
 - push のたびには再レビューしない（指摘の往復が止まらなくなる）。`re-review` ラベルで再レビュー。Dependabot の PR だけは更新のたびに再レビュー（承認が最新コミットへのレビューを条件にするため）
-- Dependabot Approve は `workflow_run` で動かす（常に既定ブランチ側の定義が使われ、PR 側の書き換えで自分を承認させられない）。条件: 作成者が dependabot[bot]・base が既定ブランチ・依存ファイルだけの変更・`needs-human` なし・最新コミットへの verdict=approve
+- Dependabot Approve は `workflow_run` で動かす（常に既定ブランチ側の定義が使われ、PR 側の書き換えで自分を承認させられない）。条件: 作成者が dependabot[bot]・base が既定ブランチ・依存ファイル（`Cargo.toml`・`Cargo.lock`・`rust-toolchain.toml`・`.github/workflows/*.yml`）だけの変更・`needs-human` なし・最新コミットへの verdict=approve
 
 ### 承認とマージの方針
 | PR | 承認 | マージ |
@@ -50,7 +50,8 @@ GitHub リポジトリに「Claude Review がレビュー → Review Address が
 | Dependabot major | 人 | 人 |
 | 通常 PR＋`automerge` ラベル | 人 | 条件がそろえば自動 |
 | 通常 PR | 人 | 人 |
-- ルールセット: 承認 1 件必須、Dismiss stale approvals オン、会話の解決必須、必須チェック（CI＋review-threads）、削除と force push の禁止
+- ルールセット: 承認 1 件必須、Dismiss stale approvals オン、会話の解決必須、必須チェック（CI＋msrv＋review-threads）、削除と force push の禁止
+- 自動更新: Dependabot で cargo・github-actions・rust-toolchain を毎週。patch/minor と Rust の安定版更新は自動マージ、major は人。`msrv` ジョブで `rust-version` の正しさを検査する
 
 ## 5. ルール（必須／禁止／優先順位）
 - 必須: 最初に**既定ブランチ**を確認し（`git remote set-head origin -a`）、PR・ルールセット・`dependabot.yml` の `target-branch` をそのブランチにそろえる

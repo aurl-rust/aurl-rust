@@ -4,8 +4,9 @@ use reqwest::{Client, StatusCode};
 use crate::oauth2::{AccessTokenError, OAuth2Config, TokenCache};
 use crate::output::{Curl, Output, Type};
 use crate::request::error::RequestError;
+use crate::request::follow::send_following_redirects;
 use crate::request::modifier::{RequestModifier, auth_header, body, headers, timeout};
-use crate::request::response::{Response, TokenSource, describe};
+use crate::request::response::{Response, TokenSource};
 use crate::settings::Settings;
 
 pub struct Clients {
@@ -69,15 +70,20 @@ impl Dispatcher {
                     });
                 }
                 Type::None => {
-                    let res = req.send().await?;
-                    debug!("{}", describe(&res));
+                    let followed = send_following_redirects(
+                        &self.clients.api,
+                        req.build()?,
+                        &settings.redirect,
+                    )
+                    .await?;
                     attempts += 1;
-                    if should_refresh_token(res.status(), attempts) {
+                    let status = followed.response.status();
+                    if should_refresh_token(status, attempts, followed.credentials_sent) {
                         self.cache.remove(&settings.profile);
                         continue;
                     }
                     return Ok(Response::Dispatched {
-                        response: res,
+                        response: followed.response,
                         token: source,
                     });
                 }
@@ -88,8 +94,8 @@ impl Dispatcher {
 
 const MAX_ATTEMPTS: u8 = 2;
 
-fn should_refresh_token(status: StatusCode, attempts: u8) -> bool {
-    status == StatusCode::UNAUTHORIZED && attempts < MAX_ATTEMPTS
+fn should_refresh_token(status: StatusCode, attempts: u8, credentials_sent: bool) -> bool {
+    status == StatusCode::UNAUTHORIZED && credentials_sent && attempts < MAX_ATTEMPTS
 }
 
 #[cfg(test)]
@@ -114,6 +120,7 @@ mod test {
             default_content_type: None,
             default_user_agent: None,
             default_auth_header_template: None,
+            default_redirect: Default::default(),
         }
     }
 
@@ -282,18 +289,23 @@ mod test {
 
     #[test]
     fn refresh_on_first_unauthorized() {
-        assert!(should_refresh_token(StatusCode::UNAUTHORIZED, 1));
+        assert!(should_refresh_token(StatusCode::UNAUTHORIZED, 1, true));
     }
 
     #[test]
     fn give_up_on_second_unauthorized() {
-        assert!(!should_refresh_token(StatusCode::UNAUTHORIZED, 2));
+        assert!(!should_refresh_token(StatusCode::UNAUTHORIZED, 2, true));
     }
 
     #[test]
     fn no_refresh_on_success_or_other_errors() {
-        assert!(!should_refresh_token(StatusCode::OK, 1));
-        assert!(!should_refresh_token(StatusCode::FORBIDDEN, 1));
+        assert!(!should_refresh_token(StatusCode::OK, 1, true));
+        assert!(!should_refresh_token(StatusCode::FORBIDDEN, 1, true));
+    }
+
+    #[test]
+    fn no_refresh_when_the_server_was_not_given_the_token() {
+        assert!(!should_refresh_token(StatusCode::UNAUTHORIZED, 1, false));
     }
 }
 
@@ -319,6 +331,7 @@ mod secret_resolution {
             default_content_type: None,
             default_user_agent: None,
             default_auth_header_template: None,
+            default_redirect: Default::default(),
         }
     }
 
@@ -403,6 +416,7 @@ mod non_interactive {
             default_content_type: None,
             default_user_agent: None,
             default_auth_header_template: None,
+            default_redirect: Default::default(),
         }
     }
 
@@ -502,6 +516,7 @@ mod token_source {
             default_content_type: None,
             default_user_agent: None,
             default_auth_header_template: None,
+            default_redirect: Default::default(),
         }
     }
 
@@ -560,21 +575,22 @@ mod verification {
     #[kani::unwind(4)]
     fn retry_loop_is_bounded() {
         let mut attempts = 0u8;
-        let mut first_status = None;
+        let mut first_answer = None;
         loop {
             // http クレートの StatusCode::from_u16 は 100..=999 だけを受け付ける
             let code: u16 = kani::any_where(|c: &u16| (100..1000).contains(c));
             let Ok(status) = StatusCode::from_u16(code) else {
                 return;
             };
-            first_status.get_or_insert(status);
+            let credentials_sent: bool = kani::any();
+            first_answer.get_or_insert((status, credentials_sent));
             attempts += 1;
-            if !should_refresh_token(status, attempts) {
+            if !should_refresh_token(status, attempts, credentials_sent) {
                 break;
             }
         }
         assert!(attempts <= MAX_ATTEMPTS);
-        if first_status == Some(StatusCode::UNAUTHORIZED) {
+        if first_answer == Some((StatusCode::UNAUTHORIZED, true)) {
             assert_eq!(attempts, MAX_ATTEMPTS);
         }
     }

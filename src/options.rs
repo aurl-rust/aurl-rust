@@ -2,7 +2,7 @@ use std::fmt::{self, Debug, Formatter};
 
 use crate::output::Type;
 use crate::redact::{ByteCount, redact_argument, redact_url_str};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use reqwest::Method;
 
 #[derive(Parser)]
@@ -46,6 +46,24 @@ pub struct Opts {
     /// Print the result (and any error) as one JSON object on stdout
     #[arg(long)]
     pub json: bool,
+    /// Which redirects of the API request to follow [default: same-origin]. Credentials are never sent to another origin
+    #[arg(long, value_enum, ignore_case = true, value_name = "POLICY")]
+    pub follow_redirects: Option<FollowRedirects>,
+    /// Also follow redirects to this host (*.example.com for its subdomains). Can be specified multiple times; selects allow-list
+    #[arg(long, value_name = "HOST")]
+    pub redirect_allow: Vec<String>,
+    /// Maximum number of redirects to follow [default: 5]
+    #[arg(long, value_name = "N")]
+    pub max_redirects: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FollowRedirects {
+    SameOrigin,
+    SameHost,
+    AllowList,
+    Any,
+    None,
 }
 
 impl Debug for Opts {
@@ -63,6 +81,9 @@ impl Debug for Opts {
             callback_port,
             non_interactive,
             json,
+            follow_redirects,
+            redirect_allow,
+            max_redirects,
         } = self;
         let header: Vec<String> = header.iter().map(|h| redact_argument(h, ':')).collect();
         let auth_header_template = auth_header_template
@@ -81,6 +102,9 @@ impl Debug for Opts {
             .field("callback_port", callback_port)
             .field("non_interactive", non_interactive)
             .field("json", json)
+            .field("follow_redirects", follow_redirects)
+            .field("redirect_allow", redirect_allow)
+            .field("max_redirects", max_redirects)
             .finish()
     }
 }

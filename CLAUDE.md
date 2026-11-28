@@ -43,13 +43,13 @@ Proof harnesses live in `#[cfg(kani)] mod verification` next to the code they ch
 | `oauth2::token::verification::fresh_token_is_valid` | a token saved with `expires_in` above the 30 s leeway is valid immediately |
 | `oauth2::token::verification::short_lived_token_is_never_reused` | a token saved with `expires_in` of 30 s or less is invalid immediately |
 | `oauth2::token::verification::validity_is_monotonic` | once expired, a token never becomes valid again; no TTL means invalid |
-| `request::dispatcher::verification::retry_loop_is_bounded` | whatever statuses the server returns, at most 2 sends, and the first 401 is always retried |
+| `request::dispatcher::verification::retry_loop_is_bounded` | whatever statuses the server returns, at most 2 attempts, and the first 401 from a server that was sent the token is always retried |
 
 Use Kani for pure logic over integers/enums (time, counters, state decisions). Keep harnesses small: string parsing, URL handling, hashing and async/network code are too expensive to model check — cover those with proptest instead. When you change code a harness covers, update the harness in the same PR and run `cargo kani`. If Kani reports a counterexample, fix the code; only add `kani::assume`/`any_where` for preconditions that genuinely cannot happen, with a comment explaining why.
 
 ### Property tests (proptest)
 
-`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirect decisions never leave the policy scope, never downgrade https to http and keep credentials only for the original origin (`request/redirect.rs`, `decide`; host patterns in `host_pattern.rs`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), `-H` beats profile defaults regardless of header-name case (`settings.rs`), discovery URL candidates never panic and stay on the issuer's origin (`discovery.rs`), profile names never escape the profiles directory (`profile.rs`), redacted URLs keep no userinfo, query value or fragment (`redact.rs`), and `expires_in` is read the same from a number or its string while other values are errors (`oauth2/token.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
+`proptest` (dev-dependency) checks properties over many generated inputs inside the normal `cargo test` run: callback parsing never panics and round-trips any `code`/`state` (`authserver.rs`), redirect decisions never leave the policy scope, never downgrade https to http, keep credentials only while every hop is on the original origin and never repeat a request (`request/redirect.rs`; host patterns in `host_pattern.rs`), a redirected request never carries a sensitive header to another origin (`request/follow.rs`), PKCE challenges are always 43 base64url chars (`oauth2/pkce.rs`), `-H` beats profile defaults regardless of header-name case (`settings.rs`), discovery URL candidates never panic and stay on the issuer's origin (`discovery.rs`), profile names never escape the profiles directory (`profile.rs`), redacted URLs keep no userinfo, query value or fragment (`redact.rs`), and `expires_in` is read the same from a number or its string while other values are errors (`oauth2/token.rs`). Prefer a property test over a single example when a function takes untrusted input (server responses, the redirect URL, CLI strings).
 
 ## Architecture
 
@@ -87,7 +87,8 @@ src/
     ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending (takes Settings)
     ├── response.rs        # Response types and `describe`, the loggable form of a response
     ├── error.rs           # Request error types
-    ├── redirect.rs        # `RedirectPolicy` and the pure `decide`; the reqwest policy (default: same origin, at most 5 hops)
+    ├── redirect.rs        # `RedirectPolicy` and the pure `decide` / `decide_request`; the reqwest policy of the internal client
+    ├── follow.rs          # The redirect loop of the API request: method, body and header changes per hop
     └── modifier/          # Composable request pipeline; each modifier owns only its data
         ├── mod.rs
         ├── auth_header.rs     # Authorization header (Bearer or AuthHeaderTemplate)
@@ -104,7 +105,7 @@ src/
 - Files: profiles are `<config dir>/profiles/<name>.toml` (one file per profile, so an update can not touch another profile); tokens and the auth-server metadata cache are in the state dir. Never hard-code a path: take it from `ConfigPaths`, and use `AURL_CONFIG_DIR` / `AURL_STATE_DIR` (or a temp dir) in tests and manual checks. The old `~/.aurl/` layout is gone and is not read or migrated
 - A profile stores `auth_server` (the issuer) instead of endpoints; endpoints come from the cached metadata (fetched on a cache miss, re-validated on every load, no expiry). A connect failure or a 404 from a token endpoint that came from the cache refetches the metadata and retries once (`cli::send_refreshing_stale_endpoint`); no retry for `authorization_code` (it would repeat the browser sign-in) or when the endpoint did not change. Timeouts, 401 and other errors never refresh it, and a failed refresh returns the original token endpoint error. Explicit `auth_server_*_endpoint` keys win. `aurl init` re-run on an existing profile changes only the keys you pass (`ProfileStore::update` keeps comments and untouched keys)
 - Secrets (`client_secret`, `password`) are `SecretRef`s resolved just before a token request, never at profile load, so a valid cached token needs no secret. Resolved values use `Secret`, whose `Debug` is redacted. New sources (external commands, keychain) are added as new `SecretRef` variants with the same table syntax (#105)
-- Two HTTP clients (`request::Clients`): `internal` sends token requests and discovery and only ever follows redirects within the same origin, so no option may change it; `api` sends the user's request. Redirect rules live in `request::redirect::decide`, which stops on `Loop`; the reqwest policy still follows a `Loop` up to the limit, because a 303 back to the URL of a POST is normal
+- Two HTTP clients (`request::Clients`): `internal` sends token requests and discovery and only ever follows redirects within the same origin, so no option may change it; `api` sends the user's request and never follows redirects itself: `request::follow` does, because only that way can headers change between hops. Redirect rules live in `request::redirect`: `decide` compares URLs and stops on `Loop`; `decide_request` allows the same URL with another method, because a 303 back to the URL of a POST is normal. The reqwest policy of the internal client follows a `Loop` up to the limit for the same reason. Credentials are removed once a hop leaves the original origin and are never added back
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
 - OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). A cached token is reused until `EXPIRY_LEEWAY_SECS` before its expiry; a token without `expires_in` is not cached. The file also holds a fingerprint of the resolved configuration (`OAuth2Config::fingerprint`: grant, username for the password grant, token endpoint, client_id, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
@@ -137,6 +138,10 @@ redirect = "http://localhost:8080/callback"
 # Optional: explicit endpoints win over the metadata (use them for servers without discovery)
 # auth_server_token_endpoint = "https://example.auth0.com/oauth/token"
 # auth_server_auth_endpoint = "https://example.auth0.com/authorize"
+# Optional: redirects of the API request (default: same origin, at most 5)
+# redirect_policy = "allow-list"
+# redirect_allow = ["*.example.com"]
+# max_redirects = 5
 # Optional: custom auth header instead of default "Authorization: Bearer <token>"
 # default_auth_header_template = "x-custom-auth=$token"
 ```

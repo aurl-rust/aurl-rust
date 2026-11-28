@@ -70,6 +70,9 @@ pub struct ProfileData {
     pub default_content_type: Option<String>,
     pub default_user_agent: Option<String>,
     pub default_auth_header_template: Option<String>,
+    pub redirect_policy: Option<String>,
+    pub redirect_allow: Option<Vec<String>>,
+    pub max_redirects: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,10 +90,13 @@ pub enum ProfileKey {
     DefaultContentType,
     DefaultUserAgent,
     DefaultAuthHeaderTemplate,
+    RedirectPolicy,
+    RedirectAllow,
+    MaxRedirects,
 }
 
 impl ProfileKey {
-    pub const ALL: [ProfileKey; 13] = [
+    pub const ALL: [ProfileKey; 16] = [
         ProfileKey::AuthServer,
         ProfileKey::GrantType,
         ProfileKey::ClientId,
@@ -104,6 +110,9 @@ impl ProfileKey {
         ProfileKey::DefaultContentType,
         ProfileKey::DefaultUserAgent,
         ProfileKey::DefaultAuthHeaderTemplate,
+        ProfileKey::RedirectPolicy,
+        ProfileKey::RedirectAllow,
+        ProfileKey::MaxRedirects,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -121,6 +130,9 @@ impl ProfileKey {
             ProfileKey::DefaultContentType => "default_content_type",
             ProfileKey::DefaultUserAgent => "default_user_agent",
             ProfileKey::DefaultAuthHeaderTemplate => "default_auth_header_template",
+            ProfileKey::RedirectPolicy => "redirect_policy",
+            ProfileKey::RedirectAllow => "redirect_allow",
+            ProfileKey::MaxRedirects => "max_redirects",
         }
     }
 }
@@ -151,6 +163,9 @@ impl ProfileData {
             default_content_type: string(ProfileKey::DefaultContentType)?,
             default_user_agent: string(ProfileKey::DefaultUserAgent)?,
             default_auth_header_template: string(ProfileKey::DefaultAuthHeaderTemplate)?,
+            redirect_policy: string(ProfileKey::RedirectPolicy)?,
+            redirect_allow: string_list_field(&doc, ProfileKey::RedirectAllow)?,
+            max_redirects: count_field(&doc, ProfileKey::MaxRedirects)?,
         })
     }
 }
@@ -171,6 +186,36 @@ fn string_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<String>, Pr
             .map(|s| Some(s.to_string()))
             .ok_or_else(|| invalid(key, "must be a string")),
     }
+}
+
+fn string_list_field(
+    doc: &DocumentMut,
+    key: ProfileKey,
+) -> Result<Option<Vec<String>>, ProfileError> {
+    let key = key.as_str();
+    let Some(item) = doc.get(key) else {
+        return Ok(None);
+    };
+    item.as_array()
+        .and_then(|array| {
+            array
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .map(Some)
+        .ok_or_else(|| invalid(key, "must be an array of strings"))
+}
+
+fn count_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<usize>, ProfileError> {
+    let key = key.as_str();
+    let Some(item) = doc.get(key) else {
+        return Ok(None);
+    };
+    item.as_integer()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(Some)
+        .ok_or_else(|| invalid(key, "must be a whole number, 0 or more"))
 }
 
 fn secret_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<SecretRef>, ProfileError> {
@@ -370,6 +415,40 @@ mod test {
         );
         assert_eq!(data.password, Some(SecretRef::Literal("plain".into())));
         assert_eq!(data.username, None);
+    }
+
+    #[test]
+    fn parse_reads_redirect_settings() {
+        let data = ProfileData::parse(
+            "redirect_policy = \"allow-list\"\nredirect_allow = [\"a.test\", \"*.b.test\"]\nmax_redirects = 0\n",
+        )
+        .unwrap();
+        assert_eq!(data.redirect_policy.as_deref(), Some("allow-list"));
+        assert_eq!(
+            data.redirect_allow,
+            Some(vec!["a.test".to_string(), "*.b.test".to_string()])
+        );
+        assert_eq!(data.max_redirects, Some(0));
+    }
+
+    #[test]
+    fn parse_rejects_redirect_settings_of_the_wrong_type() {
+        for text in [
+            "redirect_policy = 1",
+            "redirect_allow = \"a.test\"",
+            "redirect_allow = [\"a.test\", 1]",
+            "max_redirects = -1",
+            "max_redirects = \"5\"",
+        ] {
+            assert!(
+                matches!(
+                    ProfileData::parse(text),
+                    Err(ProfileError::InvalidField { .. })
+                ),
+                "{}",
+                text
+            );
+        }
     }
 
     #[test]

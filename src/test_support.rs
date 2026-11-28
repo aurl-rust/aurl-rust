@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use reqwest::Client;
+use reqwest::redirect::Policy;
 
 use crate::request::Clients;
 
@@ -56,6 +57,14 @@ impl Reply {
             status: 200,
             location: None,
             body: body.to_string(),
+        }
+    }
+
+    pub fn status(status: u16) -> Reply {
+        Reply {
+            status,
+            location: None,
+            body: String::new(),
         }
     }
 
@@ -127,6 +136,10 @@ pub fn client() -> Client {
 pub fn clients() -> Clients {
     Clients {
         internal: client(),
-        api: client(),
+        api: Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .build()
+            .expect("build a client"),
     }
 }

@@ -11,6 +11,9 @@
 //! | `--output`                | `output`                     | `Dispatcher`（送信 or curl 出力） |
 //! | `--non-interactive`       | `auth.interactive`（反転）   | `Dispatcher`（ブラウザ認可を止める） |
 //! | `--json`                  | `format`                     | `cli`・`main`（`report`）        |
+//! | `--follow-redirects`      | `redirect`（範囲）           | `follow`                         |
+//! | `--redirect-allow`        | `redirect`（範囲）           | `follow`                         |
+//! | `--max-redirects`         | `redirect`（上限）           | `follow`                         |
 //! | `-v, --verbose`           | （`main` でロガーに渡す）    | ロガー                           |
 //!
 //! `aurl init` のオプションは [`InitSettings::resolve`] で変換する。
@@ -29,22 +32,25 @@
 //! | `-v, --verbose`            | （`main` でロガーに渡す） | ロガー                                 |
 //!
 //! プロファイルから取り込む既定値: `default_user_agent`（→ User-Agent）、
-//! `default_content_type`（→ Content-Type）、`default_auth_header_template`（→ 認証ヘッダー）。
+//! `default_content_type`（→ Content-Type）、`default_auth_header_template`（→ 認証ヘッダー）、
+//! `redirect_policy`・`redirect_allow`・`max_redirects`（→ `redirect`）。
 
 use std::fmt::{self, Debug, Display, Formatter};
 use std::str::FromStr;
 use std::time::Duration;
 
+use clap::ValueEnum;
 use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 
-use crate::oauth2::{GrantType, OAuth2Config};
-use crate::options::{InitOpts, Opts};
+use crate::host_pattern::HostPatternError;
+use crate::oauth2::{GrantType, OAuth2Config, RedirectDefaults};
+use crate::options::{FollowRedirects, InitOpts, Opts};
 use crate::output::Type as OutputMode;
 use crate::profile::{ProfileError, is_valid_name};
 use crate::redact::{ByteCount, RedactedHeaders, redact_argument, redact_url_str};
 use crate::report::Format;
-use crate::request::AuthHeaderTemplate;
+use crate::request::{AuthHeaderTemplate, DEFAULT_MAX_REDIRECTS, RedirectPolicy, RedirectScope};
 use crate::version;
 
 #[derive(Debug)]
@@ -54,6 +60,7 @@ pub struct Settings {
     pub auth: AuthSettings,
     pub output: OutputMode,
     pub format: Format,
+    pub redirect: RedirectPolicy,
 }
 
 #[derive(Clone)]
@@ -95,6 +102,7 @@ pub struct AuthSettings {
 pub enum SettingsError {
     InvalidHeader(String),
     InvalidAuthHeaderTemplate(String),
+    InvalidRedirect(String),
     Profile(ProfileError),
     Init(String),
 }
@@ -106,6 +114,7 @@ impl Display for SettingsError {
             SettingsError::InvalidAuthHeaderTemplate(s) => {
                 write!(f, "Invalid auth header template. {}", s)
             }
+            SettingsError::InvalidRedirect(s) => write!(f, "Invalid redirect setting. {}", s),
             SettingsError::Profile(e) => write!(f, "{}", e),
             SettingsError::Init(s) => write!(f, "{}", s),
         }
@@ -124,7 +133,15 @@ impl Settings {
             .transpose()
             .map_err(SettingsError::InvalidAuthHeaderTemplate)?;
 
+        let redirect = resolve_redirect(
+            opts.follow_redirects,
+            &opts.redirect_allow,
+            opts.max_redirects,
+            &profile.default_redirect,
+        )?;
+
         Ok(Settings {
+            redirect,
             profile: opts.profile,
             request: RequestSpec {
                 method: opts.request,
@@ -222,6 +239,65 @@ fn non_empty(option: &str, value: Option<String>) -> Result<Option<String>, Sett
     value.map(|v| required(option, v)).transpose()
 }
 
+fn resolve_redirect(
+    mode: Option<FollowRedirects>,
+    allow: &[String],
+    max_redirects: Option<usize>,
+    profile: &RedirectDefaults,
+) -> Result<RedirectPolicy, SettingsError> {
+    let invalid = |message: String| SettingsError::InvalidRedirect(message);
+    let profile_allow = profile.allow.as_deref().unwrap_or_default();
+    let (mode, hosts) = if !allow.is_empty() {
+        if mode.is_some_and(|m| m != FollowRedirects::AllowList) {
+            return Err(invalid(
+                "--redirect-allow can be used only with --follow-redirects allow-list".into(),
+            ));
+        }
+        (FollowRedirects::AllowList, allow)
+    } else if let Some(mode) = mode {
+        (mode, profile_allow)
+    } else {
+        let mode = match &profile.policy {
+            Some(value) => FollowRedirects::from_str(value, true).map_err(|_| {
+                invalid(format!(
+                    "`redirect_policy` must be same-origin, same-host, allow-list, any or none: {}",
+                    value
+                ))
+            })?,
+            None if profile.allow.is_some() => FollowRedirects::AllowList,
+            None => FollowRedirects::SameOrigin,
+        };
+        if mode != FollowRedirects::AllowList && profile.allow.is_some() {
+            return Err(invalid(
+                "`redirect_allow` can be used only with `redirect_policy = \"allow-list\"`".into(),
+            ));
+        }
+        (mode, profile_allow)
+    };
+    let scope = match mode {
+        FollowRedirects::SameOrigin => RedirectScope::SameOrigin,
+        FollowRedirects::SameHost => RedirectScope::SameHostOrSubdomain,
+        FollowRedirects::AllowList if hosts.is_empty() => {
+            return Err(invalid(
+                "allow-list needs hosts: pass --redirect-allow or set `redirect_allow`".into(),
+            ));
+        }
+        FollowRedirects::AllowList => RedirectScope::AllowList(
+            hosts
+                .iter()
+                .map(|host| host.parse())
+                .collect::<Result<_, _>>()
+                .map_err(|e: HostPatternError| invalid(e.to_string()))?,
+        ),
+        FollowRedirects::Any => RedirectScope::Any,
+        FollowRedirects::None => RedirectScope::None,
+    };
+    let max_redirects = max_redirects
+        .or(profile.max_redirects)
+        .unwrap_or(DEFAULT_MAX_REDIRECTS);
+    Ok(RedirectPolicy::new(scope, max_redirects))
+}
+
 fn resolve_headers(args: &[String], profile: &OAuth2Config) -> Result<HeaderMap, SettingsError> {
     let mut headers = HeaderMap::with_capacity(args.len() + 2);
     for arg in args {
@@ -284,6 +360,7 @@ mod test {
             default_content_type: None,
             default_user_agent: None,
             default_auth_header_template: None,
+            default_redirect: Default::default(),
         }
     }
 
@@ -490,6 +567,122 @@ mod test {
             let s = resolve(&args, &p).unwrap();
             prop_assert_eq!(values(&s.request.headers, "content-type"), vec![value.as_str(); n]);
         }
+    }
+
+    fn redirect_of(args: &[&str], profile: &OAuth2Config) -> RedirectPolicy {
+        resolve(args, profile).unwrap().redirect
+    }
+
+    fn redirect_error(args: &[&str], profile: &OAuth2Config) -> String {
+        match resolve(args, profile) {
+            Err(SettingsError::InvalidRedirect(message)) => message,
+            other => panic!("expected InvalidRedirect, got {:?}", other),
+        }
+    }
+
+    fn with_redirect(
+        policy: Option<&str>,
+        allow: Option<&[&str]>,
+        max: Option<usize>,
+    ) -> OAuth2Config {
+        let mut p = profile();
+        p.default_redirect = RedirectDefaults {
+            policy: policy.map(str::to_string),
+            allow: allow.map(|a| a.iter().map(|h| h.to_string()).collect()),
+            max_redirects: max,
+        };
+        p
+    }
+
+    fn allow_list(hosts: &[&str]) -> RedirectScope {
+        RedirectScope::AllowList(hosts.iter().map(|h| h.parse().unwrap()).collect())
+    }
+
+    #[test]
+    fn redirects_default_to_the_same_origin() {
+        assert_eq!(redirect_of(&[], &profile()), RedirectPolicy::default());
+    }
+
+    #[test]
+    fn every_redirect_mode_maps_to_its_scope_ignoring_case() {
+        for (value, scope) in [
+            ("same-origin", RedirectScope::SameOrigin),
+            ("Same-Host", RedirectScope::SameHostOrSubdomain),
+            ("ANY", RedirectScope::Any),
+            ("none", RedirectScope::None),
+        ] {
+            let expected = RedirectPolicy::new(scope, 5);
+            let cli = redirect_of(&["--follow-redirects", value], &profile());
+            assert_eq!(cli, expected, "{}", value);
+            let file = redirect_of(&[], &with_redirect(Some(value), None, None));
+            assert_eq!(file, expected, "{}", value);
+        }
+    }
+
+    #[test]
+    fn redirect_options_win_over_the_profile() {
+        let p = with_redirect(Some("allow-list"), Some(&["profile.test"]), Some(2));
+        assert_eq!(
+            redirect_of(&[], &p),
+            RedirectPolicy::new(allow_list(&["profile.test"]), 2)
+        );
+        assert_eq!(
+            redirect_of(&["--follow-redirects", "none", "--max-redirects", "9"], &p),
+            RedirectPolicy::new(RedirectScope::None, 9)
+        );
+        assert_eq!(
+            redirect_of(
+                &["--redirect-allow", "a.test", "--redirect-allow", "*.b.test"],
+                &with_redirect(Some("any"), None, None)
+            ),
+            RedirectPolicy::new(allow_list(&["a.test", "*.b.test"]), 5)
+        );
+    }
+
+    #[test]
+    fn a_host_list_alone_selects_the_allow_list() {
+        let expected = RedirectPolicy::new(allow_list(&["a.test"]), 5);
+        assert_eq!(
+            redirect_of(&["--redirect-allow", "a.test"], &profile()),
+            expected
+        );
+        assert_eq!(
+            redirect_of(&[], &with_redirect(None, Some(&["a.test"]), None)),
+            expected
+        );
+        assert_eq!(
+            redirect_of(
+                &["--follow-redirects", "allow-list"],
+                &with_redirect(None, Some(&["a.test"]), None)
+            ),
+            expected
+        );
+    }
+
+    #[test]
+    fn contradicting_or_incomplete_redirect_settings_are_errors() {
+        let plain = profile();
+        let args = ["--follow-redirects", "any", "--redirect-allow", "a.test"];
+        assert!(redirect_error(&args, &plain).contains("--redirect-allow"));
+        assert!(
+            redirect_error(&["--follow-redirects", "allow-list"], &plain).contains("needs hosts")
+        );
+        assert!(
+            redirect_error(&[], &with_redirect(Some("allow-list"), Some(&[]), None))
+                .contains("needs hosts")
+        );
+        assert!(
+            redirect_error(&[], &with_redirect(Some("any"), Some(&["a.test"]), None))
+                .contains("redirect_allow")
+        );
+        assert!(
+            redirect_error(&[], &with_redirect(Some("all"), None, None))
+                .contains("redirect_policy")
+        );
+        assert!(
+            redirect_error(&["--redirect-allow", "https://a.test"], &plain)
+                .contains("invalid host pattern")
+        );
     }
 
     fn init(args: &[&str]) -> Result<InitSettings, SettingsError> {

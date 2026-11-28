@@ -2,6 +2,7 @@ use std::fmt::Display;
 use std::time::{Duration, Instant};
 
 use log::{debug, warn};
+use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, StatusCode};
 
 use crate::auth_server_store::AuthServerStore;
@@ -89,7 +90,7 @@ fn internal_client_builder() -> ClientBuilder {
 }
 
 fn api_client_builder() -> ClientBuilder {
-    Client::builder().redirect(same_origin_redirect_policy())
+    Client::builder().redirect(Policy::none())
 }
 
 fn build_client(builder: ClientBuilder) -> Result<Client, AppError> {
@@ -805,12 +806,314 @@ mod test {
         assert_eq!(count(&received, "GET /api "), 1);
     }
 
+    fn next_in_sequence(request: &str) -> Reply {
+        let n: u32 = request
+            .split_whitespace()
+            .nth(1)
+            .and_then(|path| path.rsplit('/').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        Reply::redirect(302, &format!("/hop/{}", n + 1))
+    }
+
     #[tokio::test]
-    async fn api_redirects_stop_after_five() {
-        let (outcome, received) =
-            call_api("api-redirect-limit", &[], |_| Reply::redirect(302, "/api")).await;
+    async fn api_redirects_stop_after_five_by_default() {
+        let (outcome, received) = call_api("api-redirect-limit", &[], next_in_sequence).await;
 
         assert_eq!(outcome.status, Some(StatusCode::FOUND));
-        assert_eq!(count(&received, "GET /api "), 6);
+        assert_eq!(count(&received, "GET /api "), 1);
+        assert_eq!(count(&received, "GET /hop/"), 5);
+    }
+
+    #[tokio::test]
+    async fn the_redirect_limit_can_be_changed() {
+        for (limit, followed) in [("0", 0), ("2", 2), ("8", 8)] {
+            let (outcome, received) = call_api(
+                "api-redirect-custom-limit",
+                &["--max-redirects", limit],
+                next_in_sequence,
+            )
+            .await;
+
+            assert_eq!(outcome.status, Some(StatusCode::FOUND));
+            assert_eq!(count(&received, "GET /hop/"), followed, "{}", limit);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_loop_stops_at_the_first_repeat() {
+        let (outcome, received) = call_api("api-redirect-loop", &[], |r| {
+            if r.starts_with("GET /api ") {
+                Reply::redirect(302, "/b")
+            } else {
+                Reply::redirect(302, "/api#again")
+            }
+        })
+        .await;
+
+        assert_eq!(outcome.status, Some(StatusCode::FOUND));
+        assert_eq!(count(&received, "GET /api "), 1);
+        assert_eq!(count(&received, "GET /b "), 1);
+    }
+
+    #[tokio::test]
+    async fn following_can_be_turned_off() {
+        let (outcome, received) = call_api(
+            "api-redirect-none",
+            &["--follow-redirects", "none"],
+            next_in_sequence,
+        )
+        .await;
+
+        assert_eq!(outcome.status, Some(StatusCode::FOUND));
+        assert_eq!(count(&received, "GET /hop/"), 0);
+    }
+
+    const WITH_CREDENTIALS: [&str; 8] = [
+        "-H",
+        "X-Api-Key: SECRET-KEY",
+        "-H",
+        "Cookie: sid=SECRET-COOKIE",
+        "-H",
+        "X-Trace: visible",
+        "--auth-header-template",
+        "x-custom-auth=Token $token",
+    ];
+
+    fn assert_no_credentials(request: &str) {
+        let request = request.to_ascii_lowercase();
+        for hidden in [
+            "authorization",
+            "x-custom-auth",
+            "x-api-key",
+            "cookie",
+            "secret-",
+            "tok",
+        ] {
+            assert!(!request.contains(hidden), "{}: {}", hidden, request);
+        }
+    }
+
+    #[tokio::test]
+    async fn another_origin_receives_no_credentials() {
+        for mode in [
+            vec!["--follow-redirects", "any"],
+            vec!["--redirect-allow", "localhost"],
+        ] {
+            for template in [true, false] {
+                let (listener, base) = bind();
+                let elsewhere = serve_with(listener, |_| Reply::ok("elsewhere"));
+                let location = format!("{}/landing", base.replace("127.0.0.1", "localhost"));
+                let mut args = mode.clone();
+                let used = if template { 8 } else { 6 };
+                args.extend_from_slice(&WITH_CREDENTIALS[..used]);
+
+                let (outcome, received) = call_api("api-redirect-credentials", &args, move |_| {
+                    Reply::redirect(307, &location)
+                })
+                .await;
+
+                assert_eq!(outcome.body, "elsewhere");
+                assert!(
+                    received
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r.contains("SECRET-KEY"))
+                );
+                let landed = elsewhere.lock().unwrap();
+                assert_eq!(landed.len(), 1);
+                assert_no_credentials(&landed[0]);
+                assert!(landed[0].contains("x-trace: visible"), "{}", landed[0]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn credentials_stay_away_after_coming_back_from_another_origin() {
+        let (listener, other) = bind();
+        let (api_listener, base) = bind();
+        let back = format!("{}/back", base);
+        let elsewhere = serve_with(listener, move |_| Reply::redirect(302, &back));
+        let out = format!("{}/out", other.replace("127.0.0.1", "localhost"));
+        let received = serve_with(api_listener, move |r| match r {
+            r if r.starts_with("POST /token ") => Reply::ok(TOKEN),
+            r if r.starts_with("GET /api ") => Reply::redirect(302, &out),
+            _ => Reply::ok("done"),
+        });
+        let (paths, _dir) = profile_in("api-redirect-return", &base, vec![]);
+        cache_token_endpoint(&paths, &base, &format!("{}/token", base));
+        let url = format!("{}/api", base);
+        let opts =
+            Opts::try_parse_from(["aurl", "-p", "dev", "--follow-redirects", "any", &url]).unwrap();
+
+        let outcome = run_request(opts, &paths, clients()).await.unwrap();
+
+        assert_eq!(outcome.body, "done");
+        assert_eq!(elsewhere.lock().unwrap().len(), 1);
+        let received = received.lock().unwrap();
+        let returned = received
+            .iter()
+            .find(|r| r.starts_with("GET /back "))
+            .unwrap();
+        assert_no_credentials(returned);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_within_the_origin_keeps_credentials() {
+        let (outcome, received) = call_api("api-redirect-keep", &WITH_CREDENTIALS, |r| {
+            if r.starts_with("GET /api ") {
+                Reply::redirect(302, "/next")
+            } else {
+                Reply::ok("done")
+            }
+        })
+        .await;
+
+        assert_eq!(outcome.body, "done");
+        let received = received.lock().unwrap();
+        let next = received
+            .iter()
+            .find(|r| r.starts_with("GET /next "))
+            .unwrap();
+        for kept in [
+            "x-custom-auth: Token tok",
+            "x-api-key: SECRET-KEY",
+            "SECRET-COOKIE",
+        ] {
+            assert!(next.contains(kept), "{}: {}", kept, next);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_method_and_body_follow_the_status() {
+        for (status, method, expected, keeps_body) in [
+            (301, "POST", "GET", false),
+            (302, "POST", "GET", false),
+            (303, "PUT", "GET", false),
+            (302, "PUT", "PUT", true),
+            (307, "POST", "POST", true),
+            (308, "PATCH", "PATCH", true),
+        ] {
+            let args = [
+                "-X",
+                method,
+                "-d",
+                "payload-body",
+                "-H",
+                "Content-Type: text/plain",
+            ];
+
+            let (outcome, received) = call_api("api-redirect-method", &args, move |r| {
+                if r.contains(" /next ") {
+                    Reply::ok("done")
+                } else {
+                    Reply::redirect(status, "/next")
+                }
+            })
+            .await;
+
+            assert_eq!(outcome.body, "done", "{} {}", status, method);
+            let received = received.lock().unwrap();
+            let next = received.iter().find(|r| r.contains(" /next ")).unwrap();
+            assert!(
+                next.starts_with(expected),
+                "{} {}: {}",
+                status,
+                method,
+                next
+            );
+            assert_eq!(
+                next.contains("payload-body"),
+                keeps_body,
+                "{}: {}",
+                status,
+                next
+            );
+            assert_eq!(
+                next.contains("content-type"),
+                keeps_body,
+                "{}: {}",
+                status,
+                next
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_401_after_a_redirect_within_the_origin_gets_a_new_token() {
+        let (outcome, received) = call_api("api-redirect-401", &[], |r| {
+            if r.starts_with("GET /api ") {
+                Reply::redirect(302, "/denied")
+            } else {
+                Reply::status(401)
+            }
+        })
+        .await;
+
+        assert_eq!(outcome.status, Some(StatusCode::UNAUTHORIZED));
+        assert_eq!(count(&received, "POST /token"), 2);
+        assert_eq!(count(&received, "GET /denied "), 2);
+    }
+
+    #[tokio::test]
+    async fn a_401_from_another_origin_neither_repeats_the_request_nor_drops_the_token() {
+        let (listener, other) = bind();
+        let elsewhere = serve_with(listener, |_| Reply::status(401));
+        let location = format!("{}/denied", other.replace("127.0.0.1", "localhost"));
+
+        let (outcome, received) = call_api(
+            "api-redirect-401-away",
+            &["--follow-redirects", "any"],
+            move |_| Reply::redirect(302, &location),
+        )
+        .await;
+
+        assert_eq!(outcome.status, Some(StatusCode::UNAUTHORIZED));
+        assert_eq!(elsewhere.lock().unwrap().len(), 1);
+        assert_eq!(count(&received, "GET /api "), 1);
+        assert_eq!(count(&received, "POST /token"), 1);
+    }
+
+    #[tokio::test]
+    async fn the_token_request_ignores_the_redirect_options() {
+        let (elsewhere, other) = other_origin();
+        let (listener, base) = bind();
+        let location = format!("{}/token", other);
+        serve_with(listener, move |_| Reply::redirect(307, &location));
+        let (paths, _dir) = profile_in("token-redirect-any", &base, vec![]);
+        cache_token_endpoint(&paths, &base, &format!("{}/token", base));
+        let url = format!("{}/api", base);
+        let opts =
+            Opts::try_parse_from(["aurl", "-p", "dev", "--follow-redirects", "any", &url]).unwrap();
+
+        let result = run_request(opts, &paths, clients()).await;
+
+        assert!(
+            matches!(result, Err(AppError::RequestError(RequestError::OAuth(_)))),
+            "{:?}",
+            result
+        );
+        assert!(elsewhere.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn redirect_settings_come_from_the_profile() {
+        let (listener, base) = bind();
+        let received = serve_with(listener, |r| match r {
+            r if r.starts_with("POST /token ") => Reply::ok(TOKEN),
+            r => next_in_sequence(r),
+        });
+        let (paths, _dir) = profile_in("redirect-profile", &base, vec![]);
+        cache_token_endpoint(&paths, &base, &format!("{}/token", base));
+        let file = paths.profiles_dir().join("dev.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{}max_redirects = 1\n", text)).unwrap();
+
+        run_request(request(&base), &paths, clients())
+            .await
+            .unwrap();
+
+        assert_eq!(count(&received, "GET /hop/"), 1);
     }
 }

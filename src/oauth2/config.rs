@@ -36,6 +36,14 @@ pub struct OAuth2Config {
     pub default_content_type: Option<String>,
     pub default_user_agent: Option<String>,
     pub default_auth_header_template: Option<String>,
+    pub default_redirect: RedirectDefaults,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RedirectDefaults {
+    pub policy: Option<String>,
+    pub allow: Option<Vec<String>>,
+    pub max_redirects: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +185,11 @@ impl OAuth2Config {
             default_content_type: data.default_content_type.clone(),
             default_user_agent: data.default_user_agent.clone(),
             default_auth_header_template: data.default_auth_header_template.clone(),
+            default_redirect: RedirectDefaults {
+                policy: data.redirect_policy.clone(),
+                allow: data.redirect_allow.clone(),
+                max_redirects: data.max_redirects,
+            },
         })
     }
 }
@@ -352,6 +365,7 @@ mod test {
             default_content_type: None,
             default_user_agent: None,
             default_auth_header_template: None,
+            default_redirect: Default::default(),
         }
     }
 
@@ -413,6 +427,7 @@ mod test {
                 default_content_type: Some("application/json".to_string()),
                 default_user_agent: Some("agent".to_string()),
                 default_auth_header_template: Some("x=$token".to_string()),
+                default_redirect: Default::default(),
                 ..base()
             },
         ];

@@ -10,7 +10,9 @@ use crate::secret::SecretError;
 
 #[cfg(test)]
 pub use config::Grant;
-pub use config::{ConfigError, Endpoints, GrantType, OAuth2Config, needs_discovery};
+pub use config::{
+    ConfigError, Endpoints, GrantType, OAuth2Config, RedirectDefaults, needs_discovery,
+};
 pub use token::TokenCache;
 
 #[derive(Debug)]

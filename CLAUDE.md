@@ -91,6 +91,15 @@ GitHub Actions runs on every push (`.github/workflows/test.yml`):
 
 Targets tested: `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-gnu`.
 
+Review and auto-merge flow (details: `.github/REVIEW_FLOW.md`):
+- Code review is done by GitHub Copilot, requested automatically by the `main` ruleset. Review guidelines live in `.github/copilot-instructions.md`.
+- `review-address.yml`: when Copilot or a human submits a review, Claude handles each unresolved thread — fix and push, decline with a reason, or hand off to a human (`needs-human` label, left unresolved).
+- `review-threads.yml`: required check that Copilot has reviewed the PR and every review thread has a reply (fix or reason). Thread resolution itself is enforced by the ruleset.
+- `dependabot-automerge.yml`: enables auto-merge for Dependabot patch/minor updates; majors get `needs-human`.
+- `label-automerge.yml`: adding the `automerge` label to a PR enables auto-merge (removing it disables); a human approval is still required.
+- Merging requires 1 approval. Copilot approvals count only for PRs that change nothing but `Cargo.toml`, `Cargo.lock` or `.github/workflows/*.yml` (Dependabot updates); all other PRs need a human approval.
+- When you respond to a review comment, always reply with what you fixed (with the commit SHA) or why you are declining, then resolve the thread. Never resolve a thread without a reply.
+
 Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, builds release binaries for `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`, and publishes a (non-draft) GitHub release with generated release notes.
 
 ## Rust Version

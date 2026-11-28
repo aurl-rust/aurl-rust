@@ -8,7 +8,7 @@ mod path_util {
     use regex::Regex;
 
     lazy_static! {
-        pub static ref PATH_REGEX: Regex = Regex::new(".*?code=(?P<code>.+)&").unwrap();
+        pub static ref PATH_REGEX: Regex = Regex::new(".*?code=(?P<code>[^& ]+)").unwrap();
     }
 
     pub fn split_auth_code<'a>(
@@ -114,5 +114,16 @@ mod test {
         let first_line = "GET /other?code=ZZZZ-XXXX-CCCC&state=hogehoge HTTP/1.1";
         let result = path_util::split_auth_code(first_line, "/callback");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_regex_path_code_at_end() {
+        match path_util::PATH_REGEX.captures("?state=hogehoge&code=ZZZZ-XXXX-CCCC") {
+            Some(path) => {
+                let code = path.name("code").unwrap().as_str();
+                assert_eq!(code, "ZZZZ-XXXX-CCCC")
+            }
+            None => panic!("test failed: code at end of query string not matched"),
+        }
     }
 }

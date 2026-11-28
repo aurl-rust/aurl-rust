@@ -3,6 +3,9 @@ use std::time::Duration;
 
 use reqwest::{Client, Url, header::ACCEPT};
 use serde::{Deserialize, Serialize};
+use url::Host;
+
+use crate::error_chain::with_causes;
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
@@ -119,12 +122,10 @@ fn check_url(value: &str, what: &str) -> Result<Url, String> {
 }
 
 fn is_loopback(url: &Url) -> bool {
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback()),
+    match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     }
 }
@@ -236,12 +237,12 @@ async fn fetch(
         .timeout(timeout)
         .send()
         .await
-        .map_err(|e| error_chain(&e))?;
+        .map_err(|e| with_causes(&e))?;
     if !res.status().is_success() {
         return Err(format!("HTTP {}", res.status()));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|e| error_chain(&e))? {
+    while let Some(chunk) = res.chunk().await.map_err(|e| with_causes(&e))? {
         if body.len() + chunk.len() > MAX_BODY_BYTES {
             return Err(format!(
                 "the response is larger than {} bytes",
@@ -251,16 +252,6 @@ async fn fetch(
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(|e| format!("not a valid metadata document: {}", e))
-}
-
-fn error_chain(e: &dyn std::error::Error) -> String {
-    let mut message = e.to_string();
-    let mut source = e.source();
-    while let Some(cause) = source {
-        message.push_str(&format!(": {}", cause));
-        source = cause.source();
-    }
-    message
 }
 
 #[cfg(test)]

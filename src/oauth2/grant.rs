@@ -170,6 +170,7 @@ mod test {
     use super::*;
     use crate::secret::SecretRef;
     use crate::test_support::{bind, client, serve};
+    use base64::Engine;
     use std::time::Duration;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
@@ -205,7 +206,10 @@ mod test {
         let requests = received.lock().unwrap();
         // hyper は HTTP/1 のヘッダー名を小文字で書く（hyper src/proto/h1/role.rs `write_headers`）
         assert!(
-            requests[0].contains("authorization: Basic YWJjOnMzY3JldA=="),
+            requests[0].contains(&format!(
+                "authorization: Basic {}",
+                base64::engine::general_purpose::STANDARD.encode("abc:s3cret")
+            )),
             "{}",
             requests[0]
         );

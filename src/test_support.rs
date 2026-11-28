@@ -1,8 +1,40 @@
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use reqwest::Client;
+
+pub type ReceivedRequests = Arc<Mutex<Vec<String>>>;
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new(name: &str) -> TempDir {
+        let dir = std::env::temp_dir().join(format!(
+            "aurl-test-{}-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed),
+            name
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        TempDir(dir)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 pub fn bind() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
@@ -10,7 +42,7 @@ pub fn bind() -> (TcpListener, String) {
     (listener, format!("http://127.0.0.1:{}", port))
 }
 
-pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) -> Arc<Mutex<Vec<String>>> {
+pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) -> ReceivedRequests {
     let received = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&received);
     std::thread::spawn(move || {

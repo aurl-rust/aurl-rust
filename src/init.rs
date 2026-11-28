@@ -48,12 +48,25 @@ fn list(values: &Option<Vec<String>>) -> String {
     }
 }
 
+enum GrantChoice {
+    Write(GrantType),
+    Keep(GrantType),
+}
+
+impl GrantChoice {
+    fn grant(&self) -> GrantType {
+        match self {
+            GrantChoice::Write(grant) | GrantChoice::Keep(grant) => *grant,
+        }
+    }
+}
+
 fn choose_grant(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
     existing: Option<&ProfileData>,
     warnings: &mut Vec<String>,
-) -> Result<(GrantType, bool), InitError> {
+) -> Result<GrantChoice, InitError> {
     let existing_grant = existing
         .and_then(|e| e.grant_type.as_deref())
         .and_then(GrantType::parse);
@@ -72,12 +85,12 @@ fn choose_grant(
                         .to_string(),
                 );
             }
-            Ok((grant, true))
+            Ok(GrantChoice::Write(grant))
         }
-        (None, Some(grant)) => Ok((grant, false)),
+        (None, Some(grant)) => Ok(GrantChoice::Keep(grant)),
         (None, None) => {
             if metadata.supports_grant("authorization_code") && metadata.supports_pkce_s256() {
-                Ok((GrantType::AuthorizationCode, true))
+                Ok(GrantChoice::Write(GrantType::AuthorizationCode))
             } else {
                 Err(invalid(format!(
                     "the server does not list authorization_code with PKCE (S256), so aurl can not choose a grant. Supported grant types: {}. Choose one with --grant",
@@ -92,10 +105,11 @@ pub fn plan(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
     existing: Option<&ProfileData>,
-    stdin_secret: Option<String>,
+    client_secret: Option<SecretRef>,
 ) -> Result<Plan, InitError> {
     let mut warnings = Vec::new();
-    let (grant, write_grant) = choose_grant(settings, metadata, existing, &mut warnings)?;
+    let choice = choose_grant(settings, metadata, existing, &mut warnings)?;
+    let grant = choice.grant();
 
     if metadata.token_endpoint.is_none() {
         return Err(invalid("the metadata has no token_endpoint"));
@@ -109,7 +123,7 @@ pub fn plan(
         ProfileKey::AuthServer,
         settings.auth_server.clone(),
     )];
-    if write_grant {
+    if let GrantChoice::Write(grant) = choice {
         changes.push(Change::set(ProfileKey::GrantType, grant.as_str()));
     }
 
@@ -133,16 +147,6 @@ pub fn plan(
         }
     }
 
-    let client_secret = match (&settings.client_secret, stdin_secret) {
-        (Some(SecretInput::Env(name)), _) => Some(SecretRef::Env(name.clone())),
-        (Some(SecretInput::Stdin), Some(value)) => Some(SecretRef::Literal(value)),
-        (Some(SecretInput::Stdin), None) => {
-            return Err(invalid(
-                "--client-secret-stdin was given but no secret was read",
-            ));
-        }
-        (None, _) => None,
-    };
     let creating = existing.is_none();
     if let Some(secret) = client_secret {
         if matches!(secret, SecretRef::Literal(_)) {
@@ -274,11 +278,14 @@ pub async fn run(
         .profiles
         .read(&settings.profile)
         .map_err(InitError::Profile)?;
-    let stdin_secret = match settings.client_secret {
-        Some(SecretInput::Stdin) => Some(read_stdin().map_err(InitError::Invalid)?),
-        _ => None,
+    let client_secret = match &settings.client_secret {
+        Some(SecretInput::Env(name)) => Some(SecretRef::Env(name.clone())),
+        Some(SecretInput::Stdin) => Some(SecretRef::Literal(
+            read_stdin().map_err(InitError::Invalid)?,
+        )),
+        None => None,
     };
-    let plan = plan(settings, &metadata, existing.as_ref(), stdin_secret)?;
+    let plan = plan(settings, &metadata, existing.as_ref(), client_secret)?;
     for warning in &plan.warnings {
         warn!("{}", warning);
     }
@@ -363,8 +370,7 @@ fn describe(name: &str, created: bool, data: &ProfileData) -> String {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::test_support::{bind, client, serve};
-    use std::path::PathBuf;
+    use crate::test_support::{TempDir, bind, client, serve};
     use std::time::Duration;
 
     fn settings() -> InitSettings {
@@ -483,25 +489,40 @@ mod test {
     }
 
     #[test]
-    fn a_secret_from_stdin_is_written_with_a_plain_text_warning_and_env_is_not() {
-        let mut stdin = settings();
-        stdin.client_secret = Some(SecretInput::Stdin);
-        let literal = plan(&stdin, &metadata(), None, Some("s".to_string())).unwrap();
+    fn a_literal_secret_is_written_with_a_plain_text_warning_and_a_reference_is_not() {
+        let literal = plan(
+            &settings(),
+            &metadata(),
+            None,
+            Some(SecretRef::Literal("s".into())),
+        )
+        .unwrap();
         assert!(literal.warnings.iter().any(|w| w.contains("plain text")));
         assert!(literal.changes.contains(&Change::set_secret(
             ProfileKey::ClientSecret,
             SecretRef::Literal("s".into())
         )));
-        assert!(plan(&stdin, &metadata(), None, None).is_err());
 
-        let mut env = settings();
-        env.client_secret = Some(SecretInput::Env("X".to_string()));
-        let env = plan(&env, &metadata(), None, None).unwrap();
-        assert!(env.warnings.is_empty());
-        assert!(env.changes.contains(&Change::set_secret(
+        let reference = plan(
+            &settings(),
+            &metadata(),
+            None,
+            Some(SecretRef::Env("X".into())),
+        )
+        .unwrap();
+        assert!(reference.warnings.is_empty());
+        assert!(reference.changes.contains(&Change::set_secret(
             ProfileKey::ClientSecret,
             SecretRef::Env("X".into())
         )));
+    }
+
+    #[test]
+    fn plan_takes_the_client_secret_only_from_its_argument() {
+        let mut s = settings();
+        s.client_secret = Some(SecretInput::Env("FROM_SETTINGS".to_string()));
+        let p = plan_ok(&s, &metadata(), None);
+        assert!(!p.changes.iter().any(|c| c.key == ProfileKey::ClientSecret));
     }
 
     #[test]
@@ -611,23 +632,6 @@ mod test {
         assert!(text.starts_with("# profile: dev (created)"));
     }
 
-    struct Dirs(PathBuf);
-
-    impl Dirs {
-        fn new(name: &str) -> Dirs {
-            let mut dir = std::env::temp_dir();
-            dir.push(format!("aurl-init-test-{}-{}", std::process::id(), name));
-            let _ = std::fs::remove_dir_all(&dir);
-            Dirs(dir)
-        }
-    }
-
-    impl Drop for Dirs {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn mock_metadata(base: &str) -> String {
         let mut m = metadata();
         m.issuer = base.to_string();
@@ -638,9 +642,9 @@ mod test {
 
     #[tokio::test]
     async fn init_creates_a_profile_and_the_cache_then_a_rerun_updates_only_the_given_keys() {
-        let dirs = Dirs::new("flow");
-        let profiles = ProfileStore::new(dirs.0.join("profiles"));
-        let auth_servers = AuthServerStore::new(dirs.0.join("auth_servers"));
+        let dirs = TempDir::new("flow");
+        let profiles = ProfileStore::new(dirs.path().join("profiles"));
+        let auth_servers = AuthServerStore::new(dirs.path().join("auth_servers"));
         let stores = Stores {
             profiles: &profiles,
             auth_servers: &auth_servers,
@@ -687,15 +691,15 @@ mod test {
             data.client_secret,
             Some(SecretRef::Env("IDP_SECRET".to_string()))
         );
-        let text = std::fs::read_to_string(dirs.0.join("profiles/dev.toml")).unwrap();
+        let text = std::fs::read_to_string(dirs.path().join("profiles/dev.toml")).unwrap();
         assert!(text.starts_with("# Created by `aurl init --auth-server"));
     }
 
     #[tokio::test]
     async fn init_reads_the_secret_from_stdin_only_when_asked_and_writes_nothing_on_failure() {
-        let dirs = Dirs::new("stdin");
-        let profiles = ProfileStore::new(dirs.0.join("profiles"));
-        let auth_servers = AuthServerStore::new(dirs.0.join("auth_servers"));
+        let dirs = TempDir::new("stdin");
+        let profiles = ProfileStore::new(dirs.path().join("profiles"));
+        let auth_servers = AuthServerStore::new(dirs.path().join("auth_servers"));
         let stores = Stores {
             profiles: &profiles,
             auth_servers: &auth_servers,
@@ -729,9 +733,9 @@ mod test {
 
     #[tokio::test]
     async fn init_fails_without_touching_the_disk_when_the_server_has_no_metadata() {
-        let dirs = Dirs::new("nometadata");
-        let profiles = ProfileStore::new(dirs.0.join("profiles"));
-        let auth_servers = AuthServerStore::new(dirs.0.join("auth_servers"));
+        let dirs = TempDir::new("nometadata");
+        let profiles = ProfileStore::new(dirs.path().join("profiles"));
+        let auth_servers = AuthServerStore::new(dirs.path().join("auth_servers"));
         let stores = Stores {
             profiles: &profiles,
             auth_servers: &auth_servers,
@@ -744,6 +748,6 @@ mod test {
             .await
             .unwrap_err();
         assert!(matches!(err, InitError::Discovery(_)));
-        assert!(!dirs.0.exists());
+        assert!(!dirs.path().exists());
     }
 }

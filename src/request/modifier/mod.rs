@@ -1,5 +1,3 @@
-//! リクエストを組み立てる部品。各部品は自分が使うデータだけを持ち、
-//! CLI オプションやプロファイルには依存しない（変換は `crate::settings` が行う）。
 mod auth_header;
 mod body;
 mod headers;

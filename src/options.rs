@@ -39,7 +39,6 @@ pub struct Opts {
     pub callback_port: Option<u16>,
 }
 
-/// `aurl init` のオプション。メタデータから導けるエンドポイントはプロファイルに書かず、`auth_server` から引く
 #[derive(Parser, Debug)]
 #[command(
     name = "aurl init",
@@ -85,7 +84,6 @@ pub struct InitOpts {
     pub timeout: u64,
 }
 
-/// コマンドライン全体。`aurl init ...` は初期設定、それ以外はリクエスト
 #[derive(Debug)]
 pub enum Command {
     Request(Opts),
@@ -108,8 +106,6 @@ pub fn parse_command() -> Command {
     }
 }
 
-// `init` は先頭の引数のときだけサブコマンドとして扱う。リクエストは位置引数の URL を取るので、
-// clap のサブコマンドにすると URL と区別できなくなる。`aurl -v init ...` は URL `init` へのリクエストになる
 fn try_parse_command(args: Vec<String>) -> Result<Command, clap::Error> {
     if args.get(1).map(String::as_str) == Some("init") {
         let rest = std::iter::once("aurl init".to_string()).chain(args.into_iter().skip(2));
@@ -187,6 +183,14 @@ mod test {
         assert_eq!(init.profile, "dev");
         assert_eq!(init.client_id.as_deref(), Some("abc"));
         assert_eq!(init.timeout, 30);
+    }
+
+    #[test]
+    fn init_is_recognised_only_as_the_first_argument() {
+        let Ok(Command::Request(opts)) = command(&["aurl", "-v", "init"]) else {
+            panic!("expected a request");
+        };
+        assert_eq!(opts.url, "init");
     }
 
     #[test]

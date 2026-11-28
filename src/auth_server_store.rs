@@ -1,8 +1,3 @@
-//! 認可サーバのメタデータのキャッシュ（`<dir>/<sha256(auth_server)>.json`）。
-//!
-//! 取得し直せる値なので、設定ではなく状態として扱う。消しても、次の `aurl init` か実行時の
-//! ディスカバリで作り直される。ファイル名にはハッシュを使うので、URL の文字がパスに影響しない。
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -15,7 +10,6 @@ use crate::fsutil::write_private_atomic;
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
-    /// キャッシュのキー（ハッシュの衝突や、ファイルの取り違えを検出するために本体にも持つ）
     auth_server: String,
     metadata: AuthServerMetadata,
 }
@@ -35,7 +29,6 @@ impl AuthServerStore {
         self.dir.join(format!("{}.json", hex))
     }
 
-    /// キャッシュがあれば返す。読めない・別の認可サーバのものなら、なかったことにする
     pub fn load(&self, auth_server: &str) -> Option<AuthServerMetadata> {
         let file = self.file(auth_server);
         let text = fs::read_to_string(&file).ok()?;
@@ -69,7 +62,6 @@ impl AuthServerStore {
 mod test {
     use super::*;
 
-    // テストごとに一時ディレクトリを使い、本物の状態ディレクトリには書き込まない
     fn temp_store(name: &str) -> (AuthServerStore, PathBuf) {
         let mut dir = std::env::temp_dir();
         dir.push(format!(
@@ -126,7 +118,6 @@ mod test {
         fs::write(store.file(server), "not json").unwrap();
         assert_eq!(store.load(server), None);
 
-        // 別の認可サーバのキャッシュを、このキーのファイル名で置かれても使わない
         store
             .save(
                 "https://other.example.com",

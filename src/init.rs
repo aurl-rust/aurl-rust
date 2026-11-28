@@ -1,11 +1,3 @@
-//! `aurl init`: 認可サーバのメタデータからプロファイルを作る。同名のプロファイルがあれば部分更新する。
-//!
-//! - エンドポイントはプロファイルに書かない。`auth_server` だけを書き、実行時に
-//!   メタデータのキャッシュから引く（`aurl init` が、そのキャッシュも作る）。
-//! - 既存のプロファイルに再実行したときは、指定したオプションのキーだけを変える。
-//!   `client_id`、`client_secret`、コメントなどは、指定しない限りそのまま残る。
-//! - 何を書くかの組み立て（[`plan`]）は、通信も書き込みもしない関数にしてある。
-
 use std::fmt::Display;
 use std::io::IsTerminal;
 
@@ -20,14 +12,12 @@ use crate::profile::{Change, ProfileData, ProfileError, ProfileKey, ProfileStore
 use crate::secret::SecretRef;
 use crate::settings::{InitSettings, SecretInput};
 
-/// 新しいプロファイルの `redirect` の既定値
 pub const DEFAULT_REDIRECT: &str = "http://localhost:8080/callback";
 
 #[derive(Debug)]
 pub enum InitError {
     Discovery(DiscoveryError),
     Profile(ProfileError),
-    /// 指定が足りない・メタデータと合わない、など
     Invalid(String),
 }
 
@@ -45,7 +35,6 @@ fn invalid(message: impl Into<String>) -> InitError {
     InitError::Invalid(message.into())
 }
 
-/// 書き込む内容と、書き込みの前に見せる警告
 #[derive(Debug, PartialEq)]
 pub struct Plan {
     pub changes: Vec<Change>,
@@ -59,7 +48,6 @@ fn list(values: &Option<Vec<String>>) -> String {
     }
 }
 
-/// grant を決める。`bool` は、プロファイルに書くかどうか（既存の grant を尊重するときは書かない）
 fn choose_grant(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
@@ -100,8 +88,6 @@ fn choose_grant(
     }
 }
 
-/// メタデータ・既存のプロファイル・指定から、書き込む内容を決める。
-/// `stdin_secret` は、`--client-secret-stdin` のときに読み取った値（それ以外では使わない）
 pub fn plan(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
@@ -255,13 +241,11 @@ pub fn plan(
     Ok(Plan { changes, warnings })
 }
 
-/// 保存先
 pub struct Stores<'a> {
     pub profiles: &'a ProfileStore,
     pub auth_servers: &'a AuthServerStore,
 }
 
-/// 標準入力の 1 行目をシークレットとして読む
 pub fn read_secret_from_stdin() -> Result<String, String> {
     if std::io::stdin().is_terminal() {
         info!("Type the client secret and press Enter (what you type is shown on the screen).");
@@ -277,7 +261,6 @@ pub fn read_secret_from_stdin() -> Result<String, String> {
     Ok(secret.to_string())
 }
 
-/// メタデータを取得し、プロファイルを作成または更新して、結果の要約（標準出力に出す内容）を返す
 pub async fn run(
     settings: &InitSettings,
     client: &Client,
@@ -340,7 +323,6 @@ fn describe_secret(secret: &SecretRef) -> String {
     }
 }
 
-/// プロファイルの内容の要約。シークレットの値は出さない
 fn describe(name: &str, created: bool, data: &ProfileData) -> String {
     let mut lines = vec![format!(
         "# profile: {} ({})",
@@ -458,7 +440,6 @@ mod test {
         let message = plan_err(&settings(), &m, None);
         assert!(message.contains("PKCE") && message.contains("--grant"));
 
-        // 明示すれば警告つきで通る
         let mut s = settings();
         s.grant = Some(GrantType::AuthorizationCode);
         let p = plan_ok(&s, &m, None);
@@ -511,7 +492,6 @@ mod test {
             ProfileKey::ClientSecret,
             SecretRef::Literal("s".into())
         )));
-        // stdin を指定したのに値が渡らなければ、黙って secret なしで書かずにエラーにする
         assert!(plan(&stdin, &metadata(), None, None).is_err());
 
         let mut env = settings();
@@ -538,7 +518,6 @@ mod test {
                 .iter()
                 .any(|w| w.contains("old.example.com") && w.contains("kept"))
         );
-        // 同じサーバなら警告しない
         s.auth_server = "https://old.example.com".to_string();
         let mut m = metadata();
         m.issuer = "https://old.example.com".to_string();
@@ -632,8 +611,6 @@ mod test {
         assert!(text.starts_with("# profile: dev (created)"));
     }
 
-    // --- モックサーバと一時ディレクトリを使った、通しの確認 ---
-
     struct Dirs(PathBuf);
 
     impl Dirs {
@@ -695,7 +672,6 @@ mod test {
         let cached = auth_servers.load(&base).unwrap();
         assert_eq!(cached.token_endpoint, Some(format!("{}/token", base)));
 
-        // 再実行: --scopes だけを変え、client_id とコメントは残る
         let mut again = settings();
         again.auth_server = base.clone();
         again.client_id = None;

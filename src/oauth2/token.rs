@@ -18,13 +18,11 @@ pub struct AccessToken {
     expires_in: u64,
     scope: Option<String>,
     id_token: Option<String>,
-    /// 有効期限（UNIX 秒）。キャッシュ保存時に expires_in から計算する
     ttl: Option<u64>,
 }
 
 impl Display for AccessToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // トークンそのものはログに出さない
         write!(
             f,
             "AccessToken {{ token_type: {}, expires_in: {}, scope: {:?} }}",
@@ -52,7 +50,6 @@ impl Display for CacheError {
     }
 }
 
-/// アクセストークンのキャッシュ（`<dir>/<profile>.json`）
 pub struct TokenCache {
     dir: PathBuf,
 }
@@ -62,13 +59,11 @@ impl TokenCache {
         TokenCache { dir }
     }
 
-    // プロファイル名にはドットが入りうる（`dev.prod`）。`set_extension` だと最後のドット以降が
-    // 置き換わって `dev` と同じファイルになるので、拡張子は文字列で足す
+    // `Path::set_extension` は最後のドット以降を置き換えるので、`dev.prod` が `dev.json` になる
     fn file(&self, profile: &str) -> PathBuf {
         self.dir.join(format!("{}.json", profile))
     }
 
-    /// 有効期限内のトークンがあれば返す
     pub fn load(&self, profile: &str) -> Option<AccessToken> {
         let file = File::open(self.file(profile)).ok()?;
         match serde_json::from_reader::<_, AccessToken>(BufReader::new(file)) {
@@ -87,7 +82,6 @@ impl TokenCache {
         }
     }
 
-    /// 有効期限を計算して保存する（すでに計算済みならそのまま）
     pub fn save(&self, profile: &str, token: &mut AccessToken) -> Result<(), CacheError> {
         if token.ttl.is_none() {
             token.ttl = Some(expires_at(now(), token.expires_in));
@@ -103,7 +97,6 @@ impl TokenCache {
     }
 }
 
-/// 有効期限（UNIX 秒）。`expires_in` はサーバーが返す値なので、巨大な値でも桁あふれさせない
 fn expires_at(now: u64, expires_in: u64) -> u64 {
     now.saturating_add(expires_in)
 }
@@ -119,7 +112,6 @@ fn now() -> u64 {
 mod test {
     use super::*;
 
-    // テストごとに一時ディレクトリを使い、本物の設定・状態ディレクトリには書き込まない
     fn temp_cache(name: &str) -> TokenCache {
         let mut dir = std::env::temp_dir();
         dir.push(format!("aurl-test-{}-{}", std::process::id(), name));
@@ -203,7 +195,6 @@ mod test {
 
     #[test]
     fn huge_expires_in_does_not_overflow() {
-        // サーバーが u64::MAX を返しても panic せず、期限切れ扱いにもならない
         assert_eq!(expires_at(10, u64::MAX), u64::MAX);
         let cache = temp_cache("huge");
         let mut t = token(u64::MAX);
@@ -218,7 +209,6 @@ mod test {
     }
 }
 
-// Kani による検証（`cargo kani`）。テストでは試しきれない「すべての u64」について性質を証明する
 #[cfg(kani)]
 mod verification {
     use super::*;
@@ -235,7 +225,6 @@ mod verification {
         }
     }
 
-    /// 有効期限の計算は panic せず、現在時刻より前にならない（桁あふれしなければ足し算と一致）
     #[kani::proof]
     fn expires_at_is_total_and_not_before_now() {
         let now: u64 = kani::any();

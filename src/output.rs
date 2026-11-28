@@ -26,8 +26,6 @@ pub trait Output {
 pub struct Curl {}
 
 impl Output for Curl {
-    /// リクエストを、そのままシェルに貼り付けられる curl コマンドにする
-    /// （値は単一引用符で囲み、本文は --data-raw で渡す）
     fn output(req: &Request) -> String {
         let mut parts = vec![
             "curl".to_string(),
@@ -48,7 +46,7 @@ impl Output for Curl {
     }
 }
 
-// POSIX シェル向けに単一引用符で囲む（' は '\'' に置き換える）
+// POSIX sh: 単一引用符の中には ' を書けない（XCU 2.2.2 Single-Quotes）
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }

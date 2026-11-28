@@ -20,9 +20,7 @@ impl Display for RequestError {
     }
 }
 
-/// エラーと、その原因（source）をつなげて表示する。
-/// reqwest のエラーは「error sending request」のように要約だけを表示するため、
-/// 証明書の検証失敗などの本当の原因が見えるようにする。
+/// reqwest の `Error` の `Display` は原因を含まない（reqwest src/error.rs `impl fmt::Display for Error`）
 pub fn with_causes(e: &dyn std::error::Error) -> String {
     let mut message = e.to_string();
     let mut source = e.source();

@@ -46,19 +46,14 @@ impl Display for AppError {
     }
 }
 
-/// 実行結果。`body` は標準出力に出す内容（レスポンス本文または curl スニペット）
 pub struct Outcome {
     pub body: String,
-    /// 実際に送信した場合のステータスコード（curl 出力のときは None）
     pub status: Option<StatusCode>,
 }
 
-/// 終了コード
 pub mod exit_code {
     pub const SUCCESS: i32 = 0;
-    /// 設定・オプション・認証・通信のエラー
     pub const ERROR: i32 = 1;
-    /// HTTP ステータスが 400 以上（curl の --fail と同じ値）
     pub const HTTP_ERROR: i32 = 22;
 }
 
@@ -80,7 +75,6 @@ pub async fn execute(command: Command) -> Result<Outcome, AppError> {
     }
 }
 
-/// リダイレクトは同一オリジンだけを追う（トークンやシークレットを別のサーバーに渡さないため）
 fn http_client() -> Result<Client, AppError> {
     Client::builder()
         .redirect(same_origin_redirect_policy())
@@ -88,7 +82,6 @@ fn http_client() -> Result<Client, AppError> {
         .map_err(|e| AppError::RequestError(RequestError::Http(e)))
 }
 
-/// `aurl init`: メタデータを取得して、プロファイルを作成・更新する
 async fn execute_init(opts: InitOpts) -> Result<Outcome, AppError> {
     debug!("{:?}", opts);
     let settings = InitSettings::resolve(opts).map_err(AppError::InvalidOption)?;
@@ -106,8 +99,6 @@ async fn execute_init(opts: InitOpts) -> Result<Outcome, AppError> {
     Ok(Outcome { body, status: None })
 }
 
-/// プロファイルの `auth_server` から、プロファイルに明示されていないエンドポイントを引く。
-/// 認可サーバのメタデータは、キャッシュにあればそれを使い、なければ取得して保存する
 async fn endpoints_for(
     data: &ProfileData,
     client: &Client,
@@ -207,8 +198,6 @@ mod test {
         assert_eq!(outcome(None).exit_code(), exit_code::SUCCESS);
     }
 
-    // --- endpoints_for: プロファイルの auth_server からエンドポイントを引く ---
-
     use crate::discovery::AuthServerMetadata;
     use crate::test_support::{bind, client, serve};
 
@@ -236,7 +225,6 @@ mod test {
     #[tokio::test]
     async fn endpoints_come_from_the_cache_without_any_request() {
         let (store, dir) = temp_store("cache-hit");
-        // 待ち受けのないアドレス。キャッシュを使えば通信しないので成功する
         let server = "http://127.0.0.1:9";
         store.save(server, &metadata(server)).unwrap();
         let data = profile(&format!(
@@ -299,7 +287,6 @@ mod test {
                 .unwrap(),
             Endpoints::default()
         );
-        // 認可コードで認可エンドポイントだけが足りないときは、メタデータを引きに行く（ここでは到達できず失敗する）
         let partial = profile(&format!(
             "auth_server = \"{}\"\ngrant_type = \"authorization_code\"\nauth_server_token_endpoint = \"https://own/token\"",
             unreachable

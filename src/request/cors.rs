@@ -14,8 +14,6 @@ pub fn same_origin_redirect_policy() -> Policy {
     })
 }
 
-// 同一オリジンへのリダイレクトだけを、最大 MAX_REDIRECTS 回まで追う。
-// オリジンが変わると Authorization ヘッダー（トークン）が別のサーバーに渡るため止める
 fn should_follow(previous: &[Url], next: &Url) -> bool {
     let Some(prev) = previous.first() else {
         return false;
@@ -59,7 +57,6 @@ mod test {
     }
 
     proptest! {
-        // オリジン（scheme・host・port）が変わるリダイレクトは、回数によらず追わない
         #[test]
         fn never_follows_to_another_origin(
             first in any_url(),
@@ -77,7 +74,6 @@ mod test {
             }
         }
 
-        // 同一オリジンなら、上限までは scheme 既定ポートの明示・省略やパスによらず追う
         #[test]
         fn follows_same_origin_within_limit(
             first in any_url(),

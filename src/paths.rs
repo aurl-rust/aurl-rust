@@ -1,14 +1,3 @@
-//! 設定と状態の保存先。
-//!
-//! | 種類 | 内容 | 優先順位 |
-//! |------|------|----------|
-//! | 設定 | プロファイル（人が編集する） | `AURL_CONFIG_DIR` ＞ `$XDG_CONFIG_HOME/aurl` ＞ `~/.config/aurl` |
-//! | 状態 | トークン、認可サーバのメタデータ（消しても再生成できる） | `AURL_STATE_DIR` ＞ `$XDG_STATE_HOME/aurl` ＞ `~/.local/state/aurl` |
-//!
-//! XDG の変数は、相対パスなら無視する（XDG Base Directory の仕様）。`AURL_*_DIR` は
-//! テストやモックサーバでの確認用に、保存先を丸ごと差し替えるために使う。
-//! Windows は `~/.config` ではなく `dirs` が返す `%APPDATA%` と `%LOCALAPPDATA%` を使う。
-
 use std::fmt::Display;
 use std::path::PathBuf;
 
@@ -39,12 +28,10 @@ impl Display for PathsError {
 }
 
 impl ConfigPaths {
-    /// 実際の環境変数とホームディレクトリから決める
     pub fn from_env() -> Result<ConfigPaths, PathsError> {
         ConfigPaths::resolve(|key| std::env::var(key).ok(), dirs::home_dir())
     }
 
-    /// 環境変数の読み方とホームディレクトリを引数で受け取る（テストで実際の環境に触れないため）
     pub fn resolve(
         get: impl Fn(&str) -> Option<String>,
         home: Option<PathBuf>,
@@ -55,17 +42,14 @@ impl ConfigPaths {
         })
     }
 
-    /// プロファイル（`<name>.toml`）の置き場
     pub fn profiles_dir(&self) -> PathBuf {
         self.config_dir.join("profiles")
     }
 
-    /// アクセストークンのキャッシュ（`<profile>.json`）の置き場
     pub fn token_dir(&self) -> PathBuf {
         self.state_dir.join("token")
     }
 
-    /// 認可サーバのメタデータのキャッシュの置き場
     pub fn auth_servers_dir(&self) -> PathBuf {
         self.state_dir.join("auth_servers")
     }
@@ -87,6 +71,7 @@ fn resolve_dir(
     if let Some(dir) = non_empty(get, override_key) {
         return Ok(PathBuf::from(dir));
     }
+    // XDG Base Directory 仕様: 相対パスの値は無効として無視する
     if let Some(dir) = non_empty(get, xdg_key)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

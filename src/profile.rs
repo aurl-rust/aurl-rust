@@ -1,13 +1,3 @@
-//! プロファイルの保存（`<profiles_dir>/<name>.toml`、1 プロファイル 1 ファイル）。
-//!
-//! 1 ファイルに 1 プロファイルだけを入れるので、1 つの更新が他のプロファイルに及ぶことがない。
-//! キー単位の更新（[`ProfileStore::update`]）は `toml_edit` で行い、コメントと、
-//! 触らなかったキーの書式をそのまま残す。書き込みは同じディレクトリの一時ファイルを
-//! 書いてから `rename` するので、途中で止まっても壊れたファイルは残らない。
-//!
-//! 値はすべて文字列。`client_secret` と `password` だけは、平文の文字列か、
-//! 参照のテーブル（例: `{ env = "NAME" }`）で書ける（[`crate::secret`]）。
-
 use std::fmt::Display;
 use std::fs;
 use std::path::PathBuf;
@@ -25,12 +15,7 @@ pub enum ProfileError {
     NotFound(String),
     Io(String),
     Syntax(String),
-    /// キーの値の型や形が不正
-    InvalidField {
-        key: String,
-        message: String,
-    },
-    /// grant_type などに必要なキーが足りない
+    InvalidField { key: String, message: String },
     MissingField(String),
     InvalidGrantType(String),
 }
@@ -62,7 +47,6 @@ impl Display for ProfileError {
 
 const MAX_NAME_LEN: usize = 64;
 
-/// プロファイル名がファイル名として安全か（パスの区切りや `..` を含めない）
 pub fn is_valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
@@ -73,11 +57,8 @@ pub fn is_valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// プロファイル 1 件分の、ファイルに書かれたままの値。足りない項目の検証は
-/// `OAuth2Config::from_profile` が、使う grant に合わせて行う
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProfileData {
-    /// 認可サーバの URL（OIDC でいう issuer）。エンドポイントはここから引く
     pub auth_server: Option<String>,
     pub grant_type: Option<String>,
     pub client_id: Option<String>,
@@ -86,7 +67,6 @@ pub struct ProfileData {
     pub password: Option<SecretRef>,
     pub scopes: Option<String>,
     pub redirect: Option<String>,
-    /// 明示すると、`auth_server` から得た値より優先される
     pub auth_server_auth_endpoint: Option<String>,
     pub auth_server_token_endpoint: Option<String>,
     pub default_content_type: Option<String>,
@@ -94,7 +74,6 @@ pub struct ProfileData {
     pub default_auth_header_template: Option<String>,
 }
 
-/// プロファイルに書けるキー。名前の綴りはここだけに持つ
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileKey {
     AuthServer,
@@ -227,14 +206,12 @@ fn secret_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<SecretRef>,
     }
 }
 
-/// 書き込む値
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {
     Str(String),
     Secret(SecretRef),
 }
 
-/// キー単位の変更
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     pub key: ProfileKey,
@@ -274,7 +251,7 @@ fn apply(doc: &mut DocumentMut, changes: &[Change]) {
         let key = change.key.as_str();
         let mut new = to_value(&change.value);
         if let Some(old) = doc.get_mut(key) {
-            // 行末のコメントなど、値まわりの書式を引き継ぐ。キーの前のコメントは、キーを置き換えないので残る
+            // toml_edit: 新しい Value は元の値の decor（行末コメント）を引き継がない
             if let Some(old_value) = old.as_value() {
                 *new.decor_mut() = old_value.decor().clone();
             }
@@ -301,7 +278,6 @@ impl ProfileStore {
         Ok(self.dir.join(format!("{}.toml", name)))
     }
 
-    /// 指定したプロファイルだけを読む。他のプロファイルに不備があっても影響しない。なければ `Ok(None)`
     pub fn read(&self, name: &str) -> Result<Option<ProfileData>, ProfileError> {
         let file = self.file(name)?;
         match fs::read_to_string(&file) {
@@ -311,8 +287,6 @@ impl ProfileStore {
         }
     }
 
-    /// 新しいプロファイルを作る。同名があればエラー。`header` は先頭に書くコメント。
-    /// 存在の確認と書き込みは別の操作なので、同時に 2 つ実行したときは後の書き込みが勝つ（CLI の用途では許容する）
     pub fn create(&self, name: &str, header: &str, changes: &[Change]) -> Result<(), ProfileError> {
         let file = self.file(name)?;
         if file.exists() {
@@ -324,7 +298,6 @@ impl ProfileStore {
         write_private_atomic(&file, &format!("{}{}", comment, doc)).map_err(ProfileError::Io)
     }
 
-    /// 既存のプロファイルのキーを変更する。触らなかったキーとコメントはそのまま残る
     pub fn update(&self, name: &str, changes: &[Change]) -> Result<(), ProfileError> {
         let file = self.file(name)?;
         let text = fs::read_to_string(&file).map_err(|e| {
@@ -348,7 +321,6 @@ mod test {
     use proptest::prelude::*;
     use std::path::Path;
 
-    // テストごとに一時ディレクトリを使い、本物の設定ディレクトリには書き込まない
     struct TempStore {
         dir: PathBuf,
         store: ProfileStore,
@@ -581,7 +553,6 @@ mod test {
     }
 
     proptest! {
-        // どんな名前でも、プロファイルのファイルは必ずプロファイルのディレクトリの直下に収まる
         #[test]
         fn a_valid_name_always_stays_inside_the_profiles_dir(name in "\\PC{0,80}") {
             let store = ProfileStore::new(PathBuf::from("/base/profiles"));
@@ -591,7 +562,6 @@ mod test {
             }
         }
 
-        // 任意の文字列を読み込んでも panic しない
         #[test]
         fn parse_never_panics(text in "\\PC{0,200}") {
             let _ = ProfileData::parse(&text);

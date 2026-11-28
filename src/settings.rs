@@ -1,8 +1,3 @@
-//! CLI オプション（`Opts`）とプロファイル（`OAuth2Config`）を、処理で使う設定（`Settings`）に変換する。
-//!
-//! オプションがどこで使われるかは、すべて [`Settings::resolve`] に集約している。
-//! 値が重なるときの優先順位は「CLI ＞ プロファイル ＞ 既定値」。
-//!
 //! | オプション                | 設定                         | 使う場所                         |
 //! |---------------------------|------------------------------|----------------------------------|
 //! | `-p, --profile`           | `profile`                    | トークンキャッシュ               |
@@ -56,21 +51,17 @@ pub struct Settings {
     pub output: OutputMode,
 }
 
-/// 送信する HTTP リクエストの内容
 #[derive(Debug, Clone)]
 pub struct RequestSpec {
     pub method: Method,
     pub url: String,
-    /// `-H` とプロファイルの既定値を合わせたヘッダー（名前は大文字小文字を区別しない）
     pub headers: HeaderMap,
     pub body: Option<String>,
     pub timeout: Duration,
 }
 
-/// アクセストークンの取得と付与に関する設定
 #[derive(Debug, Clone)]
 pub struct AuthSettings {
-    /// 未指定なら `Authorization: Bearer <token>`
     pub header_template: Option<AuthHeaderTemplate>,
     pub callback_port: Option<u16>,
 }
@@ -98,7 +89,6 @@ impl Settings {
     pub fn resolve(opts: Opts, profile: &OAuth2Config) -> Result<Settings, SettingsError> {
         let headers = resolve_headers(&opts.header, profile)?;
 
-        // CLI の --auth-header-template がプロファイルの default_auth_header_template より優先
         let header_template = opts
             .auth_header_template
             .as_deref()
@@ -125,16 +115,12 @@ impl Settings {
     }
 }
 
-/// client_secret の取得元（`aurl init` が書き込む内容）
 #[derive(Debug, Clone, PartialEq)]
 pub enum SecretInput {
-    /// 環境変数の名前。プロファイルには参照だけを書く
     Env(String),
-    /// 標準入力の 1 行目。プロファイルに平文で書く
     Stdin,
 }
 
-/// `aurl init` の設定
 #[derive(Debug)]
 pub struct InitSettings {
     pub profile: String,
@@ -203,7 +189,6 @@ fn non_empty(option: &str, value: Option<String>) -> Result<Option<String>, Sett
     value.map(|v| required(option, v)).transpose()
 }
 
-// -H の値とプロファイルの既定値（User-Agent / Content-Type）からヘッダーを作る
 fn resolve_headers(args: &[String], profile: &OAuth2Config) -> Result<HeaderMap, SettingsError> {
     let mut headers = HeaderMap::with_capacity(args.len() + 2);
     for arg in args {
@@ -211,7 +196,6 @@ fn resolve_headers(args: &[String], profile: &OAuth2Config) -> Result<HeaderMap,
             SettingsError::InvalidHeader(format!("header must be NAME: VALUE: {}", arg))
         })?;
         let (name, value) = parse_header(name, value)?;
-        // 同名ヘッダーは上書きせず追加する（curl の -H と同じ）
         headers.append(name, value);
     }
 
@@ -411,7 +395,6 @@ mod test {
         ));
     }
 
-    // "Content-Type" を大文字小文字どう書いても、-H の値がプロファイルの既定値より優先される
     fn any_case(name: &'static str) -> impl Strategy<Value = String> {
         prop::collection::vec(any::<bool>(), name.len()).prop_map(move |upper| {
             name.chars()
@@ -433,7 +416,6 @@ mod test {
             let header = format!("{}: {}", name, value);
             let args: Vec<&str> = (0..n).flat_map(|_| ["-H", header.as_str()]).collect();
             let s = resolve(&args, &p).unwrap();
-            // 既定値は足されず、-H は指定した回数だけ残る（curl と同じく上書きしない）
             prop_assert_eq!(values(&s.request.headers, "content-type"), vec![value.as_str(); n]);
         }
     }

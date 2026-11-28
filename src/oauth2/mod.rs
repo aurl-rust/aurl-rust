@@ -1,9 +1,3 @@
-//! OAuth2 のトークン取得とキャッシュ。
-//!
-//! - `config`: プロファイルから読み込むグラントごとの設定（足りない項目は読み込み時にエラー）
-//! - `grant`: トークンエンドポイント・認可エンドポイントとのやりとり
-//! - `token`: アクセストークンとキャッシュ（保存先は差し替え可能）
-//! - `pkce`: PKCE の verifier / challenge と state の生成
 mod config;
 mod grant;
 mod pkce;

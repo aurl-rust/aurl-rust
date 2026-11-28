@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use reqwest::{Client, Url, header::ACCEPT};
 use serde::{Deserialize, Serialize};
-use url::Host;
 
 use crate::error_chain::{HttpError, with_causes};
+use crate::host_pattern::is_loopback;
 use crate::redact::{redact_url, redact_url_str};
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -124,15 +124,6 @@ pub fn check_url(value: &str, what: &str) -> Result<Url, String> {
         ));
     }
     Ok(url)
-}
-
-fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(domain)) => domain == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
 }
 
 /// RFC 8414 §3.1 は `/.well-known/<suffix>` をホストとパスの間に入れ、OIDC Discovery 1.0 §4.1 は issuer の後ろに付ける

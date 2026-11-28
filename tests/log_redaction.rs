@@ -310,6 +310,32 @@ fn failed_api_request_logs_no_secret() {
 }
 
 #[test]
+fn refused_host_logs_no_secret() {
+    let server = Server::start(vec![route("/token", 200, TOKEN)]);
+    let home = Home::client_credentials(&format!("{}/token", server.base));
+    let profile = home.0.join("config/profiles/dev.toml");
+    let text = fs::read_to_string(&profile).unwrap();
+    fs::write(
+        &profile,
+        format!("{text}allowed_hosts = [\"api.example.com\"]\n"),
+    )
+    .unwrap();
+
+    for url in [
+        "https://user:SECRET-U@other.example.com/api?access_token=SECRET-Q",
+        "http://user:SECRET-U@api.example.com/api?access_token=SECRET-Q",
+        "api.example.com/api?access_token=SECRET-Q",
+    ] {
+        let mut args = vec!["--json"];
+        args.extend(verbose(url));
+        let run = home.run(&args);
+        run.assert_no_secret(1);
+        assert!(run.stdout.contains("host_not_allowed"), "{}", run.stdout);
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[test]
 fn rejected_options_do_not_echo_their_values() {
     let home = Home::client_credentials("http://127.0.0.1:9/token");
     let url = "http://127.0.0.1:9/api?access_token=SECRET-Q";

@@ -68,6 +68,7 @@ fn code(e: &AppError) -> &'static str {
         AppError::RequestError(RequestError::OAuth(_)) => "oauth_failed",
         AppError::RequestError(RequestError::Http(_)) => "http_failed",
         AppError::RequestError(RequestError::InvalidHeader(_)) => "invalid_header",
+        AppError::RequestError(RequestError::HostNotAllowed(_)) => "host_not_allowed",
     }
 }
 
@@ -75,6 +76,9 @@ fn next_action(e: &AppError) -> Option<&'static str> {
     match code(e) {
         "auth_required" => Some(
             "A person must sign in once: run the same command without --non-interactive, then retry.",
+        ),
+        "host_not_allowed" => Some(
+            "Check the URL and the headers. Ask the owner of the profile before changing `allowed_hosts`.",
         ),
         _ => None,
     }

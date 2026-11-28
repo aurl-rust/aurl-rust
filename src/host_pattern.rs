@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::str::FromStr;
 
-use url::Host;
+use url::{Host, Url};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostPattern {
@@ -54,6 +54,15 @@ impl HostPattern {
     }
 }
 
+pub fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 pub fn is_subdomain(domain: &str, parent: &str) -> bool {
     domain
         .strip_suffix(parent)
@@ -65,7 +74,6 @@ pub fn is_subdomain(domain: &str, parent: &str) -> bool {
 mod test {
     use super::*;
     use proptest::prelude::*;
-    use url::Url;
 
     fn pattern(s: &str) -> HostPattern {
         s.parse().unwrap()

@@ -97,6 +97,27 @@ $ aurl --follow-redirects none https://api.example.com/old-path
 
 `--redirect-allow` replaces `redirect_allow` of the profile, and can be combined only with `--follow-redirects allow-list`.
 
+### Allowed hosts
+
+By default aurl sends the access token to whatever URL you give it. To limit where the token of a profile may go, list the hosts in `allowed_hosts`:
+
+```toml
+allowed_hosts = ["api.example.com", "*.internal.example.com"]
+```
+
+```
+$ aurl -p dev https://other.example.net/
+Refused to send the token. other.example.net is not in `allowed_hosts` of the profile
+```
+
+- `example.com` is that host only, `*.example.com` is its subdomains only. Every port and path of a listed host is allowed.
+- The URL must be `https` (`http` is accepted only for `localhost`, `127.0.0.1` and `[::1]`).
+- A `Host` header can not be set, with `-H` or with an auth header template.
+- A refused request is not sent: no token is requested for it, and `--output curl` prints no command. aurl may still fetch the metadata of your authorization server first. The exit status is `1`, and the error code of `--json` is `host_not_allowed`.
+- Only the profile sets this list. No command line option changes it. An empty list is an error.
+- It does not apply to token requests or metadata discovery, which go to your authorization server. Redirects follow [their own rules](#redirects), and never carry the token to another origin.
+- It protects against a wrong or injected URL. It does not protect against someone who can edit the profile or read the token cache. Check the spelling of the key: an unknown key is ignored with a warning, so a misspelled one limits nothing.
+
 ### Secrets in logs and errors
 
 The logs of `-v`, and the error messages about options and HTTP requests, hide these as `<redacted>`:
@@ -164,6 +185,7 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 |`redirect_policy` | Which redirects of your request to follow. See [Redirects](#redirects). Not related to `redirect`. | optional | `same-host`
 |`redirect_allow` | Array of hosts for `allow-list`. Setting it alone selects `allow-list`. | optional | `["cdn.example.com", "*.files.example.com"]`
 |`max_redirects` | Integer. Maximum number of redirects to follow (default 5). | optional | `10`
+|`allowed_hosts` | Array of hosts the access token may be sent to. See [Allowed hosts](#allowed-hosts). Without it, every host is allowed. | optional, but recommended | `["api.example.com"]`
 
 ### Token cache
 

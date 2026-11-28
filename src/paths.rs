@@ -42,6 +42,14 @@ impl ConfigPaths {
         })
     }
 
+    #[cfg(test)]
+    pub fn new(config_dir: PathBuf, state_dir: PathBuf) -> ConfigPaths {
+        ConfigPaths {
+            config_dir,
+            state_dir,
+        }
+    }
+
     pub fn profiles_dir(&self) -> PathBuf {
         self.config_dir.join("profiles")
     }

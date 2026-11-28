@@ -9,7 +9,7 @@ use crate::secret::SecretError;
 
 #[cfg(test)]
 pub use config::Grant;
-pub use config::{Endpoints, GrantType, OAuth2Config, needs_discovery};
+pub use config::{ConfigError, Endpoints, GrantType, OAuth2Config, needs_discovery};
 pub use token::TokenCache;
 
 #[derive(Debug)]
@@ -28,6 +28,16 @@ impl Display for AccessTokenError {
             AccessTokenError::AuthorizationFailed(s) => write!(f, "Authorization failed: {}", s),
             AccessTokenError::Secret(e) => write!(f, "Can not read the secret: {}", e),
         }
+    }
+}
+
+impl AccessTokenError {
+    pub fn suggests_stale_endpoint(&self) -> bool {
+        matches!(
+            self,
+            AccessTokenError::HttpError(e)
+                if e.is_connect() || e.status() == Some(reqwest::StatusCode::NOT_FOUND)
+        )
     }
 }
 

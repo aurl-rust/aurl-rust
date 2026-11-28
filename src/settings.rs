@@ -70,6 +70,7 @@ pub struct AuthSettings {
 pub enum SettingsError {
     InvalidHeader(String),
     InvalidAuthHeaderTemplate(String),
+    Profile(ProfileError),
     Init(String),
 }
 
@@ -80,6 +81,7 @@ impl Display for SettingsError {
             SettingsError::InvalidAuthHeaderTemplate(s) => {
                 write!(f, "Invalid auth header template. {}", s)
             }
+            SettingsError::Profile(e) => write!(f, "{}", e),
             SettingsError::Init(s) => write!(f, "{}", s),
         }
     }
@@ -138,9 +140,9 @@ pub struct InitSettings {
 impl InitSettings {
     pub fn resolve(opts: InitOpts) -> Result<InitSettings, SettingsError> {
         if !is_valid_name(&opts.profile) {
-            return Err(SettingsError::Init(
-                ProfileError::InvalidName(opts.profile).to_string(),
-            ));
+            return Err(SettingsError::Profile(ProfileError::InvalidName(
+                opts.profile,
+            )));
         }
         let grant = opts
             .grant
@@ -473,7 +475,10 @@ mod test {
             Err(SettingsError::Init(m)) => m,
             other => panic!("expected Init, got {:?}", other),
         };
-        assert!(message(&["-p", "../x"]).contains("Invalid profile name"));
+        assert_eq!(
+            init(&["-p", "../x"]).unwrap_err(),
+            SettingsError::Profile(ProfileError::InvalidName("../x".to_string()))
+        );
         assert!(message(&["--grant", "implicit"]).contains("--grant"));
         assert!(message(&["--client-id", " "]).contains("--client-id"));
         assert!(message(&["--client-secret-env", ""]).contains("--client-secret-env"));

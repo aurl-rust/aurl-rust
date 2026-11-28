@@ -50,6 +50,20 @@ impl Display for CacheError {
     }
 }
 
+#[derive(Deserialize)]
+struct StoredToken {
+    fingerprint: Option<String>,
+    #[serde(flatten)]
+    token: AccessToken,
+}
+
+#[derive(Serialize)]
+struct StoredTokenRef<'a> {
+    fingerprint: &'a str,
+    #[serde(flatten)]
+    token: &'a AccessToken,
+}
+
 pub struct TokenCache {
     dir: PathBuf,
 }
@@ -64,12 +78,16 @@ impl TokenCache {
         self.dir.join(format!("{}.json", profile))
     }
 
-    pub fn load(&self, profile: &str) -> Option<AccessToken> {
+    pub fn load(&self, profile: &str, fingerprint: &str) -> Option<AccessToken> {
         let file = File::open(self.file(profile)).ok()?;
-        match serde_json::from_reader::<_, AccessToken>(BufReader::new(file)) {
-            Ok(token) if token.is_valid_at(now()) => {
+        match serde_json::from_reader::<_, StoredToken>(BufReader::new(file)) {
+            Ok(stored) if stored.fingerprint.as_deref() != Some(fingerprint) => {
+                debug!("cache was made for another configuration: {}", profile);
+                None
+            }
+            Ok(stored) if stored.token.is_valid_at(now()) => {
                 debug!("cache is valid. use cache!");
-                Some(token)
+                Some(stored.token)
             }
             Ok(_) => {
                 debug!("cache is expired: {}", profile);
@@ -82,11 +100,17 @@ impl TokenCache {
         }
     }
 
-    pub fn save(&self, profile: &str, token: &mut AccessToken) -> Result<(), CacheError> {
+    pub fn save(
+        &self,
+        profile: &str,
+        fingerprint: &str,
+        token: &mut AccessToken,
+    ) -> Result<(), CacheError> {
         if token.ttl.is_none() {
             token.ttl = Some(expires_at(now(), token.expires_in));
         }
-        let json = serde_json::to_string(token).map_err(|e| CacheError::Io(e.to_string()))?;
+        let json = serde_json::to_string(&StoredTokenRef { fingerprint, token })
+            .map_err(|e| CacheError::Io(e.to_string()))?;
         write_private_atomic(&self.file(profile), &json).map_err(CacheError::Io)
     }
 
@@ -147,7 +171,7 @@ mod test {
         use std::os::unix::fs::PermissionsExt;
         let (cache, _dir) = temp_cache("private");
         let mut t = token(3600);
-        cache.save("p", &mut t).unwrap();
+        cache.save("p", "fp", &mut t).unwrap();
         let mode = fs::metadata(cache.file("p")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         cache.remove("p");
@@ -166,11 +190,11 @@ mod test {
     fn save_then_load_valid_token() {
         let (cache, _dir) = temp_cache("valid");
         let mut t = token(3600);
-        cache.save("p", &mut t).unwrap();
+        cache.save("p", "fp", &mut t).unwrap();
         assert!(t.ttl.is_some());
-        assert_eq!(cache.load("p").unwrap().access_token, "aaaaaa");
+        assert_eq!(cache.load("p", "fp").unwrap().access_token, "aaaaaa");
         cache.remove("p");
-        assert!(cache.load("p").is_none());
+        assert!(cache.load("p", "fp").is_none());
     }
 
     #[test]
@@ -178,18 +202,18 @@ mod test {
         let (cache, _dir) = temp_cache("expired");
         let mut t = token(3600);
         t.ttl = Some(now() - 1);
-        cache.save("p", &mut t).unwrap();
-        assert!(cache.load("p").is_none());
+        cache.save("p", "fp", &mut t).unwrap();
+        assert!(cache.load("p", "fp").is_none());
         cache.remove("p");
     }
 
     #[test]
     fn missing_or_broken_cache_is_none() {
         let (cache, _dir) = temp_cache("broken");
-        assert!(cache.load("nothing").is_none());
+        assert!(cache.load("nothing", "fp").is_none());
         fs::create_dir_all(&cache.dir).unwrap();
         fs::write(cache.file("broken"), "not json").unwrap();
-        assert!(cache.load("broken").is_none());
+        assert!(cache.load("broken", "fp").is_none());
         cache.remove("broken");
     }
 
@@ -198,9 +222,39 @@ mod test {
         assert_eq!(expires_at(10, u64::MAX), u64::MAX);
         let (cache, _dir) = temp_cache("huge");
         let mut t = token(u64::MAX);
-        cache.save("p", &mut t).unwrap();
-        assert!(cache.load("p").is_some());
+        cache.save("p", "fp", &mut t).unwrap();
+        assert!(cache.load("p", "fp").is_some());
         cache.remove("p");
+    }
+
+    #[test]
+    fn a_token_saved_for_another_configuration_is_not_loaded() {
+        let (cache, _dir) = temp_cache("fingerprint");
+        let mut t = token(3600);
+        cache.save("p", "fp-a", &mut t).unwrap();
+        assert!(cache.load("p", "fp-a").is_some());
+        assert!(cache.load("p", "fp-b").is_none());
+        assert!(cache.load("p", "").is_none());
+    }
+
+    #[test]
+    fn a_cache_file_without_a_fingerprint_is_not_loaded() {
+        let (cache, _dir) = temp_cache("legacy");
+        let mut t = token(3600);
+        t.ttl = Some(now() + 3600);
+        fs::create_dir_all(&cache.dir).unwrap();
+        fs::write(cache.file("p"), serde_json::to_string(&t).unwrap()).unwrap();
+        assert!(cache.load("p", "fp").is_none());
+    }
+
+    #[test]
+    fn the_file_keeps_the_token_fields_next_to_the_fingerprint() {
+        let (cache, _dir) = temp_cache("layout");
+        let mut t = token(3600);
+        cache.save("p", "fp", &mut t).unwrap();
+        let text = fs::read_to_string(cache.file("p")).unwrap();
+        assert!(text.contains("\"fingerprint\":\"fp\""));
+        assert!(text.contains("\"access_token\":\"aaaaaa\""));
     }
 
     #[test]

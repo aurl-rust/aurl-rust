@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- CI compiles each release target of its matrix (it checked only the host of each runner before)
 - Warn on stderr when a profile or a token file is accessible to other users (not on Windows)
 - Add the profile key `allowed_hosts`: the access token is sent only to the listed hosts, over https (http only for localhost) and without a custom `Host` header
 - Add `--follow-redirects`, `--redirect-allow` and `--max-redirects` (profile keys `redirect_policy`, `redirect_allow`, `max_redirects`) to follow redirects to other origins. The auth header and credential-like `-H` headers are never sent to another origin

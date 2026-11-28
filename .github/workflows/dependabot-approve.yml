@@ -31,6 +31,8 @@ jobs:
           info=$(gh api "repos/$REPO/pulls/$pr")
           author=$(echo "$info" | jq -r '.user.login')
           if [ "$author" != "dependabot[bot]" ]; then echo "Dependabot の PR ではないため承認しません"; exit 0; fi
+          base=$(echo "$info" | jq -r '.base.ref')
+          if [ "$base" != "main" ]; then echo "main 向けの PR ではないため承認しません（$base）"; exit 0; fi
           if echo "$info" | jq -e '[.labels[].name] | index("needs-human")' > /dev/null; then
             echo "needs-human ラベルがあるため承認しません"; exit 0
           fi

@@ -35,5 +35,4 @@ webbrowser = "^0.8.3"
 base64 = "^0.13.0"
 sha2 = "^0.10.2"
 base64-url = "^1.4.13"
-regex = "1"
 

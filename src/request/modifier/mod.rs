@@ -1,40 +1,45 @@
+//! リクエストを組み立てる部品。各部品は自分が使うデータだけを持ち、
+//! CLI オプションやプロファイルには依存しない（変換は `crate::settings` が行う）。
 mod auth_header;
 mod body;
-mod custom_headers;
 mod headers;
 mod timeout;
 
-use crate::oauth2::{AccessToken, OAuth2Config};
-use crate::options::Opts;
-use crate::request::error::RequestError;
+use std::time::Duration;
 
-use self::auth_header::CustomAuthHeader;
-use self::body::Body;
-use self::custom_headers::CustomHeaders;
-use self::timeout::Timeout;
+use reqwest::header::HeaderMap;
 use reqwest::RequestBuilder;
 
+use crate::request::error::RequestError;
+
+use self::auth_header::AuthHeader;
+pub use self::auth_header::AuthHeaderTemplate;
+use self::body::Body;
+use self::headers::Headers;
+use self::timeout::Timeout;
+
 pub trait RequestModifier {
-    fn modify(
-        self,
-        request: RequestBuilder,
-        opts: &Opts,
-        oauth2: &OAuth2Config,
-    ) -> Result<RequestBuilder, RequestError>;
+    fn apply(self, request: RequestBuilder) -> Result<RequestBuilder, RequestError>;
 }
 
-pub fn custom_headers() -> impl RequestModifier {
-    CustomHeaders {}
+pub fn headers(headers: HeaderMap) -> impl RequestModifier {
+    Headers(headers)
 }
 
-pub fn auth_header(token: AccessToken) -> impl RequestModifier {
-    CustomAuthHeader::from(token)
+pub fn auth_header(
+    access_token: String,
+    template: Option<AuthHeaderTemplate>,
+) -> impl RequestModifier {
+    AuthHeader {
+        access_token,
+        template,
+    }
 }
 
-pub fn timeout() -> impl RequestModifier {
-    Timeout::new()
+pub fn timeout(timeout: Duration) -> impl RequestModifier {
+    Timeout(timeout)
 }
 
-pub fn body() -> impl RequestModifier {
-    Body::new()
+pub fn body(body: Option<String>) -> impl RequestModifier {
+    Body(body)
 }

@@ -1,0 +1,316 @@
+//! CLI オプション（`Opts`）とプロファイル（`OAuth2Config`）を、処理で使う設定（`Settings`）に変換する。
+//!
+//! オプションがどこで使われるかは、すべて [`Settings::resolve`] に集約している。
+//! 値が重なるときの優先順位は「CLI ＞ プロファイル ＞ 既定値」。
+//!
+//! | オプション                | 設定                         | 使う場所                         |
+//! |---------------------------|------------------------------|----------------------------------|
+//! | `-p, --profile`           | `profile`                    | トークンキャッシュ               |
+//! | `-X, --request`           | `request.method`             | リクエスト                       |
+//! | `<URL>`                   | `request.url`                | リクエスト                       |
+//! | `-H, --header`            | `request.headers`            | `modifier::headers`              |
+//! | `-d, --data`              | `request.body`               | `modifier::body`                 |
+//! | `--timeout`               | `request.timeout`            | `modifier::timeout`・トークン取得 |
+//! | `--auth-header-template`  | `auth.header_template`       | `modifier::auth_header`          |
+//! | `--callback-port`         | `auth.callback_port`         | 認可コードフロー                 |
+//! | `--output`                | `output`                     | `Dispatcher`（送信 or curl 出力） |
+//! | `-v, --verbose`           | （`main` でロガーに渡す）    | ロガー                           |
+//!
+//! プロファイルから取り込む既定値: `default_user_agent`（→ User-Agent）、
+//! `default_content_type`（→ Content-Type）、`default_auth_header_template`（→ 認証ヘッダー）。
+
+use std::fmt::Display;
+use std::str::FromStr;
+use std::time::Duration;
+
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, USER_AGENT};
+use reqwest::Method;
+
+use crate::oauth2::OAuth2Config;
+use crate::options::Opts;
+use crate::output::Type as OutputMode;
+use crate::request::AuthHeaderTemplate;
+use crate::version;
+
+#[derive(Debug)]
+pub struct Settings {
+    pub profile: String,
+    pub request: RequestSpec,
+    pub auth: AuthSettings,
+    pub output: OutputMode,
+}
+
+/// 送信する HTTP リクエストの内容
+#[derive(Debug, Clone)]
+pub struct RequestSpec {
+    pub method: Method,
+    pub url: String,
+    /// `-H` とプロファイルの既定値を合わせたヘッダー（名前は大文字小文字を区別しない）
+    pub headers: HeaderMap,
+    pub body: Option<String>,
+    pub timeout: Duration,
+}
+
+/// アクセストークンの取得と付与に関する設定
+#[derive(Debug, Clone)]
+pub struct AuthSettings {
+    /// 未指定なら `Authorization: Bearer <token>`
+    pub header_template: Option<AuthHeaderTemplate>,
+    pub callback_port: Option<u16>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum SettingsError {
+    InvalidHeader(String),
+    InvalidAuthHeaderTemplate(String),
+}
+
+impl Display for SettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SettingsError::InvalidHeader(s) => write!(f, "Invalid header. {}", s),
+            SettingsError::InvalidAuthHeaderTemplate(s) => {
+                write!(f, "Invalid auth header template. {}", s)
+            }
+        }
+    }
+}
+
+impl Settings {
+    pub fn resolve(opts: Opts, profile: &OAuth2Config) -> Result<Settings, SettingsError> {
+        let headers = resolve_headers(&opts.header, profile)?;
+
+        // CLI の --auth-header-template がプロファイルの default_auth_header_template より優先
+        let header_template = opts
+            .auth_header_template
+            .as_deref()
+            .or(profile.default_auth_header_template.as_deref())
+            .map(AuthHeaderTemplate::parse)
+            .transpose()
+            .map_err(SettingsError::InvalidAuthHeaderTemplate)?;
+
+        Ok(Settings {
+            profile: opts.profile,
+            request: RequestSpec {
+                method: opts.request,
+                url: opts.url,
+                headers,
+                body: opts.data,
+                timeout: Duration::from_secs(opts.timeout),
+            },
+            auth: AuthSettings {
+                header_template,
+                callback_port: opts.callback_port,
+            },
+            output: opts.output,
+        })
+    }
+}
+
+// -H の値とプロファイルの既定値（User-Agent / Content-Type）からヘッダーを作る
+fn resolve_headers(args: &[String], profile: &OAuth2Config) -> Result<HeaderMap, SettingsError> {
+    let mut headers = HeaderMap::with_capacity(args.len() + 2);
+    for arg in args {
+        let (name, value) = arg.split_once(':').ok_or_else(|| {
+            SettingsError::InvalidHeader(format!("header must be NAME: VALUE: {}", arg))
+        })?;
+        let (name, value) = parse_header(name, value)?;
+        // 同名ヘッダーは上書きせず追加する（curl の -H と同じ）
+        headers.append(name, value);
+    }
+
+    let user_agent = profile
+        .default_user_agent
+        .clone()
+        .unwrap_or_else(version::name);
+    insert_if_absent(&mut headers, USER_AGENT, &user_agent)?;
+    if let Some(content_type) = &profile.default_content_type {
+        insert_if_absent(&mut headers, CONTENT_TYPE, content_type)?;
+    }
+    Ok(headers)
+}
+
+fn insert_if_absent(
+    headers: &mut HeaderMap,
+    name: HeaderName,
+    value: &str,
+) -> Result<(), SettingsError> {
+    if !headers.contains_key(&name) {
+        let value = HeaderValue::from_str(value.trim())
+            .map_err(|e| SettingsError::InvalidHeader(format!("{}: {}", name, e)))?;
+        headers.insert(name, value);
+    }
+    Ok(())
+}
+
+fn parse_header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), SettingsError> {
+    let header_name = HeaderName::from_str(name.trim())
+        .map_err(|e| SettingsError::InvalidHeader(format!("{}: {}", name, e)))?;
+    let header_value = HeaderValue::from_str(value.trim())
+        .map_err(|e| SettingsError::InvalidHeader(format!("{}: {}", name, e)))?;
+    Ok((header_name, header_value))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::oauth2::Grant;
+    use clap::Parser;
+
+    fn profile() -> OAuth2Config {
+        OAuth2Config {
+            grant: Grant::ClientCredentials,
+            token_endpoint: "https://auth.example.com/token".to_string(),
+            client_id: "cid".to_string(),
+            client_secret: None,
+            scopes: "read".to_string(),
+            default_content_type: None,
+            default_user_agent: None,
+            default_auth_header_template: None,
+        }
+    }
+
+    fn resolve(args: &[&str], profile: &OAuth2Config) -> Result<Settings, SettingsError> {
+        let mut argv = vec!["aurl"];
+        argv.extend_from_slice(args);
+        argv.push("https://example.com/api");
+        Settings::resolve(Opts::try_parse_from(argv).unwrap(), profile)
+    }
+
+    fn values<'a>(headers: &'a HeaderMap, name: &str) -> Vec<&'a str> {
+        headers
+            .get_all(name)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn maps_every_request_option() {
+        let s = resolve(
+            &[
+                "-p",
+                "dev",
+                "-X",
+                "POST",
+                "-d",
+                "{}",
+                "--timeout",
+                "5",
+                "--callback-port",
+                "9000",
+                "--output",
+                "curl",
+            ],
+            &profile(),
+        )
+        .unwrap();
+        assert_eq!(s.profile, "dev");
+        assert_eq!(s.request.method, Method::POST);
+        assert_eq!(s.request.url, "https://example.com/api");
+        assert_eq!(s.request.body.as_deref(), Some("{}"));
+        assert_eq!(s.request.timeout, Duration::from_secs(5));
+        assert_eq!(s.auth.callback_port, Some(9000));
+        assert!(matches!(s.output, OutputMode::Curl));
+    }
+
+    #[test]
+    fn default_user_agent_is_version_name() {
+        let s = resolve(&[], &profile()).unwrap();
+        assert_eq!(
+            values(&s.request.headers, "user-agent"),
+            vec![version::name()]
+        );
+    }
+
+    #[test]
+    fn cli_header_wins_over_profile_defaults() {
+        let mut p = profile();
+        p.default_user_agent = Some("profile-agent".to_string());
+        p.default_content_type = Some("application/json".to_string());
+        let s = resolve(
+            &["-H", "User-Agent: mine", "-H", "content-type: text/plain"],
+            &p,
+        )
+        .unwrap();
+        assert_eq!(values(&s.request.headers, "user-agent"), vec!["mine"]);
+        assert_eq!(
+            values(&s.request.headers, "content-type"),
+            vec!["text/plain"]
+        );
+    }
+
+    #[test]
+    fn profile_defaults_fill_missing_headers() {
+        let mut p = profile();
+        p.default_user_agent = Some("profile-agent".to_string());
+        p.default_content_type = Some("application/json".to_string());
+        let s = resolve(&[], &p).unwrap();
+        assert_eq!(
+            values(&s.request.headers, "user-agent"),
+            vec!["profile-agent"]
+        );
+        assert_eq!(
+            values(&s.request.headers, "content-type"),
+            vec!["application/json"]
+        );
+    }
+
+    #[test]
+    fn same_header_is_appended_and_trimmed() {
+        let s = resolve(
+            &[
+                "-H",
+                "Accept: text/plain ",
+                "-H",
+                "accept: application/json",
+            ],
+            &profile(),
+        )
+        .unwrap();
+        assert_eq!(
+            values(&s.request.headers, "accept"),
+            vec!["text/plain", "application/json"]
+        );
+    }
+
+    #[test]
+    fn malformed_header_is_error() {
+        assert!(matches!(
+            resolve(&["-H", "no-colon"], &profile()),
+            Err(SettingsError::InvalidHeader(_))
+        ));
+        assert!(matches!(
+            resolve(&["-H", "bad name: 1"], &profile()),
+            Err(SettingsError::InvalidHeader(_))
+        ));
+    }
+
+    #[test]
+    fn cli_auth_header_template_wins_over_profile() {
+        let mut p = profile();
+        p.default_auth_header_template = Some("x-profile=$token".to_string());
+        let s = resolve(&["--auth-header-template", "x-cli=$token"], &p).unwrap();
+        assert_eq!(s.auth.header_template.unwrap().name().as_str(), "x-cli");
+
+        let s = resolve(&[], &p).unwrap();
+        assert_eq!(s.auth.header_template.unwrap().name().as_str(), "x-profile");
+    }
+
+    #[test]
+    fn no_auth_header_template_means_bearer() {
+        let s = resolve(&[], &profile()).unwrap();
+        assert!(s.auth.header_template.is_none());
+    }
+
+    #[test]
+    fn invalid_auth_header_template_is_error() {
+        assert!(matches!(
+            resolve(
+                &["--auth-header-template", "x-cli=no-placeholder"],
+                &profile()
+            ),
+            Err(SettingsError::InvalidAuthHeaderTemplate(_))
+        ));
+    }
+}

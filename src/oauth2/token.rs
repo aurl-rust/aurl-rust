@@ -1,0 +1,193 @@
+use std::fmt::Display;
+use std::fs;
+use std::fs::File;
+use std::io::{BufReader, Write};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use log::{debug, warn};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Debug, Serialize)]
+pub struct AccessToken {
+    pub access_token: String,
+    token_type: String,
+    refresh_token: Option<String>,
+    expires_in: u64,
+    scope: Option<String>,
+    id_token: Option<String>,
+    /// 有効期限（UNIX 秒）。キャッシュ保存時に expires_in から計算する
+    ttl: Option<u64>,
+}
+
+impl Display for AccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // トークンそのものはログに出さない
+        write!(
+            f,
+            "AccessToken {{ token_type: {}, expires_in: {}, scope: {:?} }}",
+            self.token_type, self.expires_in, self.scope
+        )
+    }
+}
+
+impl AccessToken {
+    fn is_valid_at(&self, now: u64) -> bool {
+        self.ttl.map(|ttl| ttl > now).unwrap_or(false)
+    }
+}
+
+#[derive(Debug)]
+pub enum CacheError {
+    NoHomeDir,
+    Io(String),
+}
+
+impl Display for CacheError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CacheError::NoHomeDir => write!(f, "can not find home directory"),
+            CacheError::Io(s) => write!(f, "{}", s),
+        }
+    }
+}
+
+/// アクセストークンのキャッシュ（`<dir>/<profile>.json`）
+pub struct TokenCache {
+    dir: PathBuf,
+}
+
+impl TokenCache {
+    pub fn new(dir: PathBuf) -> TokenCache {
+        TokenCache { dir }
+    }
+
+    /// 既定の保存先 `~/.aurl/token`
+    pub fn user_default() -> Result<TokenCache, CacheError> {
+        let mut dir = dirs::home_dir().ok_or(CacheError::NoHomeDir)?;
+        dir.push(".aurl");
+        dir.push("token");
+        Ok(TokenCache::new(dir))
+    }
+
+    fn file(&self, profile: &str) -> PathBuf {
+        let mut file = self.dir.clone();
+        file.push(profile);
+        file.set_extension("json");
+        file
+    }
+
+    /// 有効期限内のトークンがあれば返す
+    pub fn load(&self, profile: &str) -> Option<AccessToken> {
+        let file = File::open(self.file(profile)).ok()?;
+        match serde_json::from_reader::<_, AccessToken>(BufReader::new(file)) {
+            Ok(token) if token.is_valid_at(now()) => {
+                debug!("cache is valid. use cache!");
+                Some(token)
+            }
+            Ok(_) => {
+                debug!("cache is expired: {}", profile);
+                None
+            }
+            Err(e) => {
+                warn!("can not read cache file: {}: {}", profile, e);
+                None
+            }
+        }
+    }
+
+    /// 有効期限を計算して保存する（すでに計算済みならそのまま）
+    pub fn save(&self, profile: &str, token: &mut AccessToken) -> Result<(), CacheError> {
+        fs::create_dir_all(&self.dir).map_err(|e| CacheError::Io(e.to_string()))?;
+        if token.ttl.is_none() {
+            token.ttl = Some(now() + token.expires_in);
+        }
+        let json = serde_json::to_string(token).map_err(|e| CacheError::Io(e.to_string()))?;
+        let mut file =
+            File::create(self.file(profile)).map_err(|e| CacheError::Io(e.to_string()))?;
+        file.write_all(json.as_bytes())
+            .map_err(|e| CacheError::Io(e.to_string()))
+    }
+
+    pub fn remove(&self, profile: &str) {
+        if let Err(e) = fs::remove_file(self.file(profile)) {
+            warn!("can not remove cache: {}", e);
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    // テストごとに一時ディレクトリを使い、本物の ~/.aurl には書き込まない
+    fn temp_cache(name: &str) -> TokenCache {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("aurl-test-{}-{}", std::process::id(), name));
+        TokenCache::new(dir)
+    }
+
+    fn token(expires_in: u64) -> AccessToken {
+        AccessToken {
+            access_token: "aaaaaa".to_string(),
+            token_type: "bearer".to_string(),
+            refresh_token: None,
+            expires_in,
+            scope: Some("root".to_string()),
+            id_token: None,
+            ttl: None,
+        }
+    }
+
+    #[test]
+    fn cache_file_is_profile_json_under_dir() {
+        let cache = TokenCache::new(PathBuf::from("/tmp/aurl-token"));
+        assert_eq!(
+            cache.file("test"),
+            PathBuf::from("/tmp/aurl-token/test.json")
+        );
+    }
+
+    #[test]
+    fn save_then_load_valid_token() {
+        let cache = temp_cache("valid");
+        let mut t = token(3600);
+        cache.save("p", &mut t).unwrap();
+        assert!(t.ttl.is_some());
+        assert_eq!(cache.load("p").unwrap().access_token, "aaaaaa");
+        cache.remove("p");
+        assert!(cache.load("p").is_none());
+    }
+
+    #[test]
+    fn expired_token_is_not_loaded() {
+        let cache = temp_cache("expired");
+        let mut t = token(3600);
+        t.ttl = Some(now() - 1);
+        cache.save("p", &mut t).unwrap();
+        assert!(cache.load("p").is_none());
+        cache.remove("p");
+    }
+
+    #[test]
+    fn missing_or_broken_cache_is_none() {
+        let cache = temp_cache("broken");
+        assert!(cache.load("nothing").is_none());
+        fs::create_dir_all(&cache.dir).unwrap();
+        fs::write(cache.file("broken"), "not json").unwrap();
+        assert!(cache.load("broken").is_none());
+        cache.remove("broken");
+    }
+
+    #[test]
+    fn display_does_not_leak_token() {
+        assert!(!format!("{}", token(1)).contains("aaaaaa"));
+    }
+}

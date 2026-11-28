@@ -34,32 +34,38 @@ cargo fmt --check && cargo clippy -- -D warnings && cargo test --verbose
 src/
 ├── main.rs           # Entry point; initializes logger and calls CLI execution
 ├── cli.rs            # Main CLI logic; loads profiles, creates HTTP client, runs dispatcher
-├── options.rs        # Parses command-line arguments via clap
-├── profile.rs        # Reads ~/.aurl/profiles (INI format) for OAuth2 config
-├── oauth2.rs         # Core OAuth2 implementation; all three grant types; token caching
-├── authserver.rs     # Embedded HTTP server on port 8080 to receive OAuth2 callback
+├── options.rs        # Parses command-line arguments via clap (Opts)
+├── settings.rs       # Resolves Opts + profile into Settings (the single place that maps options to behavior)
+├── profile.rs        # Reads the selected profile from ~/.aurl/profiles (INI); other profiles are not validated
+├── oauth2/
+│   ├── mod.rs            # AccessTokenError and re-exports
+│   ├── config.rs         # OAuth2Config + Grant enum; required fields per grant are validated when the profile is loaded
+│   ├── grant.rs          # Token requests per grant; authorization code flow (PKCE + state verification)
+│   ├── pkce.rs           # PKCE verifier/challenge (S256) and random state
+│   └── token.rs          # AccessToken and TokenCache (cache dir is injectable; tests use a temp dir)
+├── authserver.rs     # Local callback server; parses code/state/error from the redirect, 404 for other paths
 ├── logger.rs         # Configures log4rs with debug/info verbosity levels
 ├── version.rs        # Version info
 ├── output.rs         # Generates curl command snippets
 └── request/
     ├── mod.rs
-    ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending
+    ├── dispatcher.rs      # Orchestrates token retrieval, request building, and sending (takes Settings)
     ├── response.rs        # Response types
     ├── error.rs           # Request error types
     ├── cors.rs            # CORS/redirect policy (same-origin enforcement)
-    └── modifier/          # Composable request pipeline
+    └── modifier/          # Composable request pipeline; each modifier owns only its data
         ├── mod.rs
-        ├── auth_header.rs     # Authorization header injection
-        ├── custom_headers.rs  # Custom headers (-H flags)
-        ├── body.rs            # Request body (-d flag)
-        ├── headers.rs         # General headers
+        ├── auth_header.rs     # Authorization header (Bearer or AuthHeaderTemplate)
+        ├── body.rs            # Request body
+        ├── headers.rs         # Headers resolved by settings.rs
         └── timeout.rs         # Request timeout
 ```
 
 **Key design patterns:**
 - Tokio async runtime for all I/O
-- Request modifiers implement a trait pattern for composable request building
-- OAuth2 token caching in `~/.aurl/token/<profile>.json` with TTL-based expiration
+- `Opts` (clap) is used only by `main.rs`, `cli.rs` and `settings.rs`. `Settings::resolve` converts it once, applying precedence CLI > profile > built-in default. When adding an option, add it to `Settings`, map it in `resolve` (and the table at the top of `settings.rs`), and pass only the needed value to the component that uses it
+- Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
+- OAuth2 token caching in `~/.aurl/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real home directory in tests)
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 
 ## Runtime Configuration
@@ -91,13 +97,16 @@ GitHub Actions runs on every push (`.github/workflows/test.yml`):
 
 Targets tested: `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-gnu`.
 
+Branching: `main` is the only integration branch (the default branch). Always open PRs against `main` and check a PR's base branch before merging or labeling it. `dev` is no longer used.
+
 Review and auto-merge flow (details: `.github/REVIEW_FLOW.md`):
-- `claude-review.yml`: Claude reviews each PR when it is opened, reopened or marked ready (not on every push; add the `re-review` label to review again). It posts one review as the Claude GitHub App with a `<!-- claude-review verdict=approve|changes -->` marker. Review guidelines live in `.github/review-instructions.md` (read from the base branch).
+- `claude-review.yml`: Claude reviews each PR when it is opened, reopened or marked ready (not on every push; add the `re-review` label to review again; Dependabot PRs are re-reviewed on every update). It posts one review as the Claude GitHub App with a `<!-- claude-review verdict=approve|changes -->` marker. Review guidelines live in `.github/review-instructions.md` (read from the base branch, so a PR cannot change how it is judged). GitHub Copilot review is not used.
 - `review-address.yml`: when Claude Review or a human submits a review, Claude handles each unresolved thread — fix and push, decline with a reason, or hand off to a human (`needs-human` label, left unresolved).
-- `review-threads.yml`: required check that Claude Review has reviewed the PR and every review thread has a reply (fix or reason). Thread resolution itself is enforced by the ruleset.
+- `review-threads.yml`: required check that Claude Review has reviewed the PR and every review thread has a reply (fix or reason). Thread resolution itself is enforced by the ruleset (`.github/rulesets/main.json`).
+- `dependabot-approve.yml` (runs on `workflow_run` from the default branch): approves a Dependabot PR against `main` as github-actions only when it changes nothing but `Cargo.toml`, `Cargo.lock` or `.github/workflows/*.yml`, has no `needs-human` label, and Claude's review of the latest commit says `verdict=approve`.
 - `dependabot-automerge.yml`: enables auto-merge for Dependabot patch/minor updates; majors get `needs-human`.
 - `label-automerge.yml`: adding the `automerge` label to a PR enables auto-merge (removing it disables); a human approval is still required.
-- `dependabot-approve.yml` (runs on `workflow_run` from the default branch): approves a Dependabot PR as github-actions only when it changes nothing but `Cargo.toml`, `Cargo.lock` or `.github/workflows/*.yml`, has no `needs-human` label, and Claude's review of the latest commit says `verdict=approve`.
+- Both auto-merge workflows and Dependabot Approve act only on PRs whose base is `main`, and the auto-merge workflows first check (`.github/scripts/check-branch-protection.sh`) that the ruleset requires an approval and status checks, because `--auto` merges immediately on unprotected branches.
 - Merging requires 1 approval. All PRs other than those Dependabot updates need a human approval.
 - When you respond to a review comment, always reply with what you fixed (with the commit SHA) or why you are declining, then resolve the thread. Never resolve a thread without a reply.
 
@@ -114,6 +123,8 @@ Project settings live in `.claude/settings.json`:
 - **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.aurl/` is denied because it holds client secrets and cached access tokens — never read, print, or commit its contents.
 - **PostToolUse hook** (`.claude/hooks/fmt-rs.sh`): runs `cargo fmt` after any `.rs` file is edited.
 - **Stop hook** (`.claude/hooks/check-on-stop.sh`): when uncommitted Rust/Cargo changes exist, runs `cargo fmt --check` and `cargo clippy -- -D warnings` before finishing, and sends failures back to be fixed. Tests are not run by the hook; run `cargo test --verbose` yourself before committing.
+- **Project skills** (`.claude/skills/`):
+  - `github-review-ops`: the review / auto-merge flow (Claude Review, A/B/C replies to review comments, guards against auto-merging into unprotected branches)
 
 ## GitHub Communication Language
 

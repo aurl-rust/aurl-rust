@@ -5,6 +5,19 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Verify the `state` parameter in the authorization code callback (CSRF protection)
+- Report authorization errors (`error` / `error_description`) returned to the callback
+- Callback server answers 404 to unrelated paths (e.g. favicon) and keeps waiting; it no longer echoes the code to the browser
+- Validate required profile fields per grant type when the profile is loaded; other profiles in the file are not affected
+- Treat non-2xx token endpoint responses as errors
+- Do not print access tokens in debug logs
+- Print the authorization URL and continue when the browser can not be opened
+- Validate options (headers, auth header template) before requesting an access token
+- Fix `-H` consuming the following URL argument
+- Fix `--auth-header-template` being ignored (it now overrides `default_auth_header_template`)
+- Fix 401 responses never triggering a token refresh and retry
+- Exit with status 1 instead of aborting on errors
+- Treat header names case-insensitively, trim values, and report malformed `-H` values as errors
 - Fix authserver HTTP Response
 
 ## [0.1.3]

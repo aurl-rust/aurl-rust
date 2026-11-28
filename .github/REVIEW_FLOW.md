@@ -34,6 +34,7 @@ PR 作成
 - C（要判断）のスレッドは未解決のまま残るため、人が判断して解決するまでマージされません。
 - Claude Review は push のたびには再レビューしません（修正 push のたびに指摘が繰り返され、対応の往復が止まらなくなるため）。
   再レビューさせたいときは PR に `re-review` ラベルを付けます（実行後に自動で外れます）。
+  例外として、Dependabot の PR は更新（rebase など）のたびに再レビューします（Dependabot Approve が最新コミットへのレビューを条件にしているため）。
 - Claude Review はベースブランチ側の `review-instructions.md` を読みます。PR 側で指示ファイルを書き換えても判定は誘導できません。
 - Dependabot Approve は `workflow_run` で動くため、常にデフォルトブランチ側の定義が使われます。
   承認するのは次をすべて満たす場合だけです。PR 側でワークフローを書き換えて自分の PR を承認させることはできません。
@@ -42,18 +43,25 @@ PR 作成
   - `needs-human` ラベルがない
   - 最新コミットに対する Claude のレビューの判定が `approve`（[must] / [should] の指摘なし）
 - Dependabot の PR では Claude はコードを変更しません。修正が要る指摘は C になります。
+- 自動マージ系（Dependabot Auto-merge・Label Auto-merge）と Dependabot Approve は、`main` 向けの PR でしか動きません。
+  保護されていないブランチでは `gh pr merge --auto` がチェックや承認を待たずに即座にマージするためです。
+- 自動マージを予約する前に、`.github/scripts/check-branch-protection.sh` でマージ先のルールセット（承認 1 件以上と必須チェック）を
+  API で確認します。無ければ予約せず、PR にコメントします（ルールセットだけを見ます。旧来の Branch protection rules は保護なしと判定されます）。
 - フォークからの PR では Claude Review・Review Address・Label Auto-merge は動きません。
 - 通常の PR を自動でマージさせたいときは、作成時か途中で `automerge` ラベルを付けます。人の承認は引き続き必要です。
 
 ## 初回だけ必要な設定（リポジトリ管理者）
 
+0. **既定ブランチを `main` にする**: Settings → General → Default branch
 1. **シークレット**: `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` で発行）を Settings → Secrets and variables に登録する
    - **Actions** と **Dependabot** の両方に同じ値を登録する（Dependabot の PR で動くワークフローには Dependabot 側のシークレットしか渡らないため）
    - API キーを使う場合は、ワークフローの `claude_code_oauth_token` を `anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}` に置き換える
 2. **自動マージの許可**: Settings → General → Pull Requests → **Allow auto-merge** をオン
 3. **Actions による承認の許可**: Settings → Actions → General → Workflow permissions →
    **Allow GitHub Actions to create and approve pull requests** をオン（Dependabot Approve に必要）
-4. **ルールセット**: Settings → Rules → Rulesets で `main` 向けに作成
+4. **ルールセット**: Settings → Rules → Rulesets → New ruleset → **Import a ruleset** で
+   `.github/rulesets/main.json` を読み込む（以下の内容がまとめて設定される。手で作る場合も同じ内容にする）
+   - 対象: 既定ブランチ（`main`）。削除と force push も禁止
    - Require a pull request before merging
      - **Required approvals: 1**
      - **Dismiss stale pull request approvals when new commits are pushed** をオン（Claude の修正 push 後の最終状態を人が承認するため）
@@ -64,13 +72,14 @@ PR 作成
 5. **ラベル**: `needs-human`・`dependencies`・`automerge`・`re-review` を作成しておく
 6. **Claude GitHub App** がこのリポジトリにインストールされていること
 
-ルールセットがないと、`gh pr merge --auto` はチェックを待たずにマージしたり、失敗したりします。必ず 4 を先に設定してください。
+ルールセットがないと、`gh pr merge --auto` はチェックを待たずに即座にマージします。必ず 4 を先に設定してください
+（ルールセットが無い間は、自動マージ系のワークフローは予約をせずに PR にコメントします）。
 
 ## Copilot レビューから移行するとき
 
 以前の構成（GitHub Copilot のレビューと承認）から切り替える場合は、次の設定を外します。外さないと Copilot のレビューが課金され続けます。
 
-- ルールセットの **Automatically request Copilot code review** をオフ
+- ルールセットの **Automatically request Copilot code review** をオフ（`.github/rulesets/main.json` からは外してあります。以前の JSON を読み込んでいた場合は、読み込み直すか手で外す）
 - Settings → Copilot → Code review → Auto-approval の **Allow Copilot to approve pull requests** をオフ
 - Organization の AI クレジットの従量課金（Copilot のレビュー用に有効にしていた場合）を見直す
 

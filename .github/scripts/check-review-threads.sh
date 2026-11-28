@@ -9,7 +9,7 @@ owner=${REPO%/*}; name=${REPO#*/}
 
 # Claude Review が投稿するレビューは、本文に目印 <!-- claude-review verdict=... --> を含む
 claude_reviews=$(gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --paginate \
-  --jq '[.[] | select(.user.type == "Bot" and (.user.login | test("claude"; "i")) and (.body | contains("<!-- claude-review verdict=")))] | length' \
+  --jq '[.[] | select(.user.type == "Bot" and (.user.login | test("claude"; "i")) and ((.body // "") | contains("<!-- claude-review verdict=")))] | length' \
   | awk '{s+=$1} END {print s+0}')
 if [ "$claude_reviews" -eq 0 ]; then
   echo "::error::Claude のレビューがまだありません（レビュー投稿時にこのチェックは再実行されます）"

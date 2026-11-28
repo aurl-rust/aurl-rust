@@ -4,10 +4,12 @@ name: Claude Review
 # 指示は .github/review-instructions.md。レビューは Claude GitHub App として投稿されるため、
 # 投稿をきっかけに Review Address（指摘への対応）と Review Threads（必須チェック）が動く。
 # push のたびには再レビューしない（修正 push で指摘が繰り返され、対応の往復が止まらなくなるため）。
+# ただし Dependabot の PR は、rebase などで更新されたら再レビューする
+# （Dependabot Approve は最新コミットへのレビューを条件にしているため）。
 # 再レビューさせたいときは PR に `re-review` ラベルを付ける（実行後に自動で外れる）。
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review, labeled]
+    types: [opened, reopened, ready_for_review, labeled, synchronize]
 
 concurrency:
   group: claude-review-${{ github.event.pull_request.number }}
@@ -18,7 +20,8 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft &&
-      (github.event.action != 'labeled' || github.event.label.name == 're-review')
+      (github.event.action != 'labeled' || github.event.label.name == 're-review') &&
+      (github.event.action != 'synchronize' || github.event.pull_request.user.login == 'dependabot[bot]')
     runs-on: ubuntu-latest
     permissions:
       contents: read

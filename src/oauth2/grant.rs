@@ -179,6 +179,81 @@ fn callback_addr(redirect: &Url) -> Result<(u16, String), AccessTokenError> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::secret::SecretRef;
+    use crate::test_support::{bind, client, serve};
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn client_credentials(token_endpoint: &str, secret: Option<SecretRef>) -> OAuth2Config {
+        OAuth2Config {
+            grant: Grant::ClientCredentials,
+            token_endpoint: token_endpoint.to_string(),
+            client_id: "abc".to_string(),
+            client_secret: secret,
+            scopes: "read".to_string(),
+            default_content_type: None,
+            default_user_agent: None,
+            default_auth_header_template: None,
+        }
+    }
+
+    const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":60}"#;
+
+    #[tokio::test]
+    async fn the_resolved_client_secret_is_sent_as_basic_auth() {
+        let (listener, base) = bind();
+        let received = serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
+        let config = client_credentials(
+            &format!("{}/token", base),
+            Some(SecretRef::Literal("s3cret".to_string())),
+        );
+        let token = config
+            .get_access_token(&client(), TIMEOUT, None)
+            .await
+            .unwrap();
+        assert_eq!(token.access_token, "tok");
+        let requests = received.lock().unwrap();
+        // base64("abc:s3cret")。ヘッダー名は小文字で送られ、値は大文字小文字を区別する
+        assert!(
+            requests[0].contains("authorization: Basic YWJjOnMzY3JldA=="),
+            "{}",
+            requests[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_secret_fails_before_any_request_is_sent() {
+        let (listener, base) = bind();
+        let received = serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
+        // この名前の環境変数は設定されていない
+        let config = client_credentials(
+            &format!("{}/token", base),
+            Some(SecretRef::Env(
+                "AURL_TEST_SECRET_THAT_IS_NOT_SET".to_string(),
+            )),
+        );
+        let err = config
+            .get_access_token(&client(), TIMEOUT, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AccessTokenError::Secret(_)), "{}", err);
+        assert!(err.to_string().contains("AURL_TEST_SECRET_THAT_IS_NOT_SET"));
+        assert!(received.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_secret_is_not_an_error_for_a_public_client() {
+        let (listener, base) = bind();
+        serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
+        let config = client_credentials(&format!("{}/token", base), None);
+        assert!(
+            config
+                .get_access_token(&client(), TIMEOUT, None)
+                .await
+                .is_ok()
+        );
+    }
 
     #[test]
     fn callback_addr_from_redirect() {

@@ -41,7 +41,7 @@ use std::time::Duration;
 use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 
-use crate::oauth2::OAuth2Config;
+use crate::oauth2::{GrantType, OAuth2Config};
 use crate::options::{InitOpts, Opts};
 use crate::output::Type as OutputMode;
 use crate::profile::{ProfileError, is_valid_name};
@@ -77,19 +77,19 @@ pub struct AuthSettings {
 
 #[derive(Debug, PartialEq)]
 pub enum SettingsError {
-    Header(String),
-    AuthHeaderTemplate(String),
-    InitOption(String),
+    InvalidHeader(String),
+    InvalidAuthHeaderTemplate(String),
+    Init(String),
 }
 
 impl Display for SettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SettingsError::Header(s) => write!(f, "Invalid header. {}", s),
-            SettingsError::AuthHeaderTemplate(s) => {
+            SettingsError::InvalidHeader(s) => write!(f, "Invalid header. {}", s),
+            SettingsError::InvalidAuthHeaderTemplate(s) => {
                 write!(f, "Invalid auth header template. {}", s)
             }
-            SettingsError::InitOption(s) => write!(f, "{}", s),
+            SettingsError::Init(s) => write!(f, "{}", s),
         }
     }
 }
@@ -105,7 +105,7 @@ impl Settings {
             .or(profile.default_auth_header_template.as_deref())
             .map(AuthHeaderTemplate::parse)
             .transpose()
-            .map_err(SettingsError::AuthHeaderTemplate)?;
+            .map_err(SettingsError::InvalidAuthHeaderTemplate)?;
 
         Ok(Settings {
             profile: opts.profile,
@@ -125,35 +125,6 @@ impl Settings {
     }
 }
 
-/// `aurl init` で選べる grant
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum InitGrant {
-    AuthorizationCode,
-    ClientCredentials,
-    Password,
-}
-
-impl InitGrant {
-    /// プロファイルの `grant_type` に書く名前
-    pub fn as_str(self) -> &'static str {
-        match self {
-            InitGrant::AuthorizationCode => "authorization_code",
-            InitGrant::ClientCredentials => "client_credentials",
-            InitGrant::Password => "password",
-        }
-    }
-
-    /// プロファイルや `--grant` の値から。プロファイルが読める別名（`auth`、`client`）も受け付ける
-    pub fn parse(value: &str) -> Option<InitGrant> {
-        match value {
-            "authorization_code" | "auth" => Some(InitGrant::AuthorizationCode),
-            "client_credentials" | "client" => Some(InitGrant::ClientCredentials),
-            "password" => Some(InitGrant::Password),
-            _ => None,
-        }
-    }
-}
-
 /// client_secret の取得元（`aurl init` が書き込む内容）
 #[derive(Debug, Clone, PartialEq)]
 pub enum SecretInput {
@@ -169,7 +140,7 @@ pub struct InitSettings {
     pub profile: String,
     pub auth_server: String,
     pub client_id: Option<String>,
-    pub grant: Option<InitGrant>,
+    pub grant: Option<GrantType>,
     pub scopes: Option<String>,
     pub redirect: Option<String>,
     pub client_secret: Option<SecretInput>,
@@ -181,7 +152,7 @@ pub struct InitSettings {
 impl InitSettings {
     pub fn resolve(opts: InitOpts) -> Result<InitSettings, SettingsError> {
         if !is_valid_name(&opts.profile) {
-            return Err(SettingsError::InitOption(
+            return Err(SettingsError::Init(
                 ProfileError::InvalidName(opts.profile).to_string(),
             ));
         }
@@ -189,7 +160,7 @@ impl InitSettings {
             .grant
             .as_deref()
             .map(|value| {
-                InitGrant::parse(value).ok_or_else(|| {
+                GrantType::parse(value).ok_or_else(|| {
                     invalid_init(&format!(
                         "--grant must be authorization_code, client_credentials or password: {}",
                         value
@@ -197,13 +168,6 @@ impl InitSettings {
                 })
             })
             .transpose()?;
-        if grant.is_some_and(|g| g != InitGrant::Password)
-            && (opts.username.is_some() || opts.password_env.is_some())
-        {
-            return Err(invalid_init(
-                "--username and --password-env are only for --grant password",
-            ));
-        }
         let client_secret = match (opts.client_secret_env, opts.client_secret_stdin) {
             (Some(name), _) => Some(SecretInput::Env(required("--client-secret-env", name)?)),
             (None, true) => Some(SecretInput::Stdin),
@@ -225,7 +189,7 @@ impl InitSettings {
 }
 
 fn invalid_init(message: &str) -> SettingsError {
-    SettingsError::InitOption(message.to_string())
+    SettingsError::Init(message.to_string())
 }
 
 fn required(option: &str, value: String) -> Result<String, SettingsError> {
@@ -243,9 +207,9 @@ fn non_empty(option: &str, value: Option<String>) -> Result<Option<String>, Sett
 fn resolve_headers(args: &[String], profile: &OAuth2Config) -> Result<HeaderMap, SettingsError> {
     let mut headers = HeaderMap::with_capacity(args.len() + 2);
     for arg in args {
-        let (name, value) = arg
-            .split_once(':')
-            .ok_or_else(|| SettingsError::Header(format!("header must be NAME: VALUE: {}", arg)))?;
+        let (name, value) = arg.split_once(':').ok_or_else(|| {
+            SettingsError::InvalidHeader(format!("header must be NAME: VALUE: {}", arg))
+        })?;
         let (name, value) = parse_header(name, value)?;
         // 同名ヘッダーは上書きせず追加する（curl の -H と同じ）
         headers.append(name, value);
@@ -269,7 +233,7 @@ fn insert_if_absent(
 ) -> Result<(), SettingsError> {
     if !headers.contains_key(&name) {
         let value = HeaderValue::from_str(value.trim())
-            .map_err(|e| SettingsError::Header(format!("{}: {}", name, e)))?;
+            .map_err(|e| SettingsError::InvalidHeader(format!("{}: {}", name, e)))?;
         headers.insert(name, value);
     }
     Ok(())
@@ -277,9 +241,9 @@ fn insert_if_absent(
 
 fn parse_header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), SettingsError> {
     let header_name = HeaderName::from_str(name.trim())
-        .map_err(|e| SettingsError::Header(format!("{}: {}", name, e)))?;
+        .map_err(|e| SettingsError::InvalidHeader(format!("{}: {}", name, e)))?;
     let header_value = HeaderValue::from_str(value.trim())
-        .map_err(|e| SettingsError::Header(format!("{}: {}", name, e)))?;
+        .map_err(|e| SettingsError::InvalidHeader(format!("{}: {}", name, e)))?;
     Ok((header_name, header_value))
 }
 
@@ -411,11 +375,11 @@ mod test {
     fn malformed_header_is_error() {
         assert!(matches!(
             resolve(&["-H", "no-colon"], &profile()),
-            Err(SettingsError::Header(_))
+            Err(SettingsError::InvalidHeader(_))
         ));
         assert!(matches!(
             resolve(&["-H", "bad name: 1"], &profile()),
-            Err(SettingsError::Header(_))
+            Err(SettingsError::InvalidHeader(_))
         ));
     }
 
@@ -443,7 +407,7 @@ mod test {
                 &["--auth-header-template", "x-cli=no-placeholder"],
                 &profile()
             ),
-            Err(SettingsError::AuthHeaderTemplate(_))
+            Err(SettingsError::InvalidAuthHeaderTemplate(_))
         ));
     }
 
@@ -502,7 +466,7 @@ mod test {
         assert_eq!(s.profile, "dev");
         assert_eq!(s.auth_server, "https://idp.example.com");
         assert_eq!(s.client_id.as_deref(), Some("abc"));
-        assert_eq!(s.grant, Some(InitGrant::AuthorizationCode));
+        assert_eq!(s.grant, Some(GrantType::AuthorizationCode));
         assert_eq!(s.scopes.as_deref(), Some("openid email"));
         assert_eq!(s.redirect.as_deref(), Some("http://localhost:9/cb"));
         assert_eq!(s.client_secret, Some(SecretInput::Env("IDP_SECRET".into())));
@@ -524,31 +488,12 @@ mod test {
     #[test]
     fn init_rejects_bad_values() {
         let message = |args: &[&str]| match init(args) {
-            Err(SettingsError::InitOption(m)) => m,
-            other => panic!("expected InitOption, got {:?}", other),
+            Err(SettingsError::Init(m)) => m,
+            other => panic!("expected Init, got {:?}", other),
         };
         assert!(message(&["-p", "../x"]).contains("Invalid profile name"));
         assert!(message(&["--grant", "implicit"]).contains("--grant"));
         assert!(message(&["--client-id", " "]).contains("--client-id"));
-        assert!(
-            message(&["--grant", "client_credentials", "--username", "u"]).contains("--username")
-        );
         assert!(message(&["--client-secret-env", ""]).contains("--client-secret-env"));
-    }
-
-    #[test]
-    fn init_grant_names_round_trip() {
-        for grant in [
-            InitGrant::AuthorizationCode,
-            InitGrant::ClientCredentials,
-            InitGrant::Password,
-        ] {
-            assert_eq!(InitGrant::parse(grant.as_str()), Some(grant));
-        }
-        assert_eq!(
-            InitGrant::parse("client"),
-            Some(InitGrant::ClientCredentials)
-        );
-        assert_eq!(InitGrant::parse("implicit"), None);
     }
 }

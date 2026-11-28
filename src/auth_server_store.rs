@@ -61,7 +61,7 @@ impl AuthServerStore {
             metadata: metadata.clone(),
         };
         let json = serde_json::to_string_pretty(&entry).map_err(|e| e.to_string())?;
-        write_private_atomic(&self.dir, &self.file(auth_server), &json)
+        write_private_atomic(&self.file(auth_server), &json)
     }
 }
 

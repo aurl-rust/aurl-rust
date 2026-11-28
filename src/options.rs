@@ -108,6 +108,8 @@ pub fn parse_command() -> Command {
     }
 }
 
+// `init` は先頭の引数のときだけサブコマンドとして扱う。リクエストは位置引数の URL を取るので、
+// clap のサブコマンドにすると URL と区別できなくなる。`aurl -v init ...` は URL `init` へのリクエストになる
 fn try_parse_command(args: Vec<String>) -> Result<Command, clap::Error> {
     if args.get(1).map(String::as_str) == Some("init") {
         let rest = std::iter::once("aurl init".to_string()).chain(args.into_iter().skip(2));

@@ -7,6 +7,7 @@
 //! - 何を書くかの組み立て（[`plan`]）は、通信も書き込みもしない関数にしてある。
 
 use std::fmt::Display;
+use std::io::IsTerminal;
 
 use log::{info, warn};
 use reqwest::Client;
@@ -14,9 +15,10 @@ use toml_edit::Value;
 
 use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, cross_origin_endpoints, discover};
-use crate::profile::{Change, ProfileData, ProfileError, ProfileStore};
+use crate::oauth2::GrantType;
+use crate::profile::{Change, ProfileData, ProfileError, ProfileKey, ProfileStore};
 use crate::secret::SecretRef;
-use crate::settings::{InitGrant, InitSettings, SecretInput};
+use crate::settings::{InitSettings, SecretInput};
 
 /// 新しいプロファイルの `redirect` の既定値
 pub const DEFAULT_REDIRECT: &str = "http://localhost:8080/callback";
@@ -33,7 +35,7 @@ impl Display for InitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             InitError::Discovery(e) => write!(f, "{}", e),
-            InitError::Profile(e) => write!(f, "Invalid profile: {}", e),
+            InitError::Profile(e) => write!(f, "{}", e),
             InitError::Invalid(s) => write!(f, "{}", s),
         }
     }
@@ -63,10 +65,10 @@ fn choose_grant(
     metadata: &AuthServerMetadata,
     existing: Option<&ProfileData>,
     warnings: &mut Vec<String>,
-) -> Result<(InitGrant, bool), InitError> {
+) -> Result<(GrantType, bool), InitError> {
     let existing_grant = existing
         .and_then(|e| e.grant_type.as_deref())
-        .and_then(InitGrant::parse);
+        .and_then(GrantType::parse);
     match (settings.grant, existing_grant) {
         (Some(grant), _) => {
             if !metadata.supports_grant(grant.as_str()) {
@@ -76,7 +78,7 @@ fn choose_grant(
                     list(&metadata.grant_types_supported)
                 )));
             }
-            if grant == InitGrant::AuthorizationCode && !metadata.supports_pkce_s256() {
+            if grant == GrantType::AuthorizationCode && !metadata.supports_pkce_s256() {
                 warnings.push(
                     "the server does not list S256 in code_challenge_methods_supported, but aurl always uses PKCE (S256); the login may fail"
                         .to_string(),
@@ -87,7 +89,7 @@ fn choose_grant(
         (None, Some(grant)) => Ok((grant, false)),
         (None, None) => {
             if metadata.supports_grant("authorization_code") && metadata.supports_pkce_s256() {
-                Ok((InitGrant::AuthorizationCode, true))
+                Ok((GrantType::AuthorizationCode, true))
             } else {
                 Err(invalid(format!(
                     "the server does not list authorization_code with PKCE (S256), so aurl can not choose a grant. Supported grant types: {}. Choose one with --grant",
@@ -98,12 +100,13 @@ fn choose_grant(
     }
 }
 
-/// メタデータ・既存のプロファイル・指定から、書き込む内容を決める
+/// メタデータ・既存のプロファイル・指定から、書き込む内容を決める。
+/// `stdin_secret` は、`--client-secret-stdin` のときに読み取った値（それ以外では使わない）
 pub fn plan(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
     existing: Option<&ProfileData>,
-    client_secret: Option<SecretRef>,
+    stdin_secret: Option<String>,
 ) -> Result<Plan, InitError> {
     let mut warnings = Vec::new();
     let (grant, write_grant) = choose_grant(settings, metadata, existing, &mut warnings)?;
@@ -111,18 +114,21 @@ pub fn plan(
     if metadata.token_endpoint.is_none() {
         return Err(invalid("the metadata has no token_endpoint"));
     }
-    if grant == InitGrant::AuthorizationCode && metadata.authorization_endpoint.is_none() {
+    if grant == GrantType::AuthorizationCode && metadata.authorization_endpoint.is_none() {
         return Err(invalid("the metadata has no authorization_endpoint"));
     }
 
     let had = |value: fn(&ProfileData) -> bool| existing.is_some_and(value);
-    let mut changes = vec![Change::set("auth_server", settings.auth_server.clone())];
+    let mut changes = vec![Change::set(
+        ProfileKey::AuthServer,
+        settings.auth_server.clone(),
+    )];
     if write_grant {
-        changes.push(Change::set("grant_type", grant.as_str()));
+        changes.push(Change::set(ProfileKey::GrantType, grant.as_str()));
     }
 
     match (&settings.client_id, had(|e| e.client_id.is_some())) {
-        (Some(id), _) => changes.push(Change::set("client_id", id.clone())),
+        (Some(id), _) => changes.push(Change::set(ProfileKey::ClientId, id.clone())),
         (None, true) => {}
         (None, false) => {
             let how = match &metadata.registration_endpoint {
@@ -141,6 +147,16 @@ pub fn plan(
         }
     }
 
+    let client_secret = match (&settings.client_secret, stdin_secret) {
+        (Some(SecretInput::Env(name)), _) => Some(SecretRef::Env(name.clone())),
+        (Some(SecretInput::Stdin), Some(value)) => Some(SecretRef::Literal(value)),
+        (Some(SecretInput::Stdin), None) => {
+            return Err(invalid(
+                "--client-secret-stdin was given but no secret was read",
+            ));
+        }
+        (None, _) => None,
+    };
     let creating = existing.is_none();
     if let Some(secret) = client_secret {
         if matches!(secret, SecretRef::Literal(_)) {
@@ -149,24 +165,25 @@ pub fn plan(
                     .to_string(),
             );
         }
-        changes.push(Change::set_secret("client_secret", secret));
-    } else if creating && grant == InitGrant::ClientCredentials {
+        changes.push(Change::set_secret(ProfileKey::ClientSecret, secret));
+    } else if creating && grant == GrantType::ClientCredentials {
         warnings.push(
             "the client_credentials grant usually needs a client secret (--client-secret-env NAME)"
                 .to_string(),
         );
     }
 
-    if grant == InitGrant::Password {
+    if grant == GrantType::Password {
         match (&settings.username, had(|e| e.username.is_some())) {
-            (Some(name), _) => changes.push(Change::set("username", name.clone())),
+            (Some(name), _) => changes.push(Change::set(ProfileKey::Username, name.clone())),
             (None, true) => {}
             (None, false) => return Err(invalid("--username is required for the password grant")),
         }
         match (&settings.password_env, had(|e| e.password.is_some())) {
-            (Some(name), _) => {
-                changes.push(Change::set_secret("password", SecretRef::Env(name.clone())))
-            }
+            (Some(name), _) => changes.push(Change::set_secret(
+                ProfileKey::Password,
+                SecretRef::Env(name.clone()),
+            )),
             (None, true) => {}
             (None, false) => {
                 return Err(invalid(
@@ -182,10 +199,10 @@ pub fn plan(
     }
 
     match (&settings.scopes, had(|e| e.scopes.is_some())) {
-        (Some(scopes), _) => changes.push(Change::set("scopes", scopes.clone())),
+        (Some(scopes), _) => changes.push(Change::set(ProfileKey::Scopes, scopes.clone())),
         (None, true) => {}
         (None, false) if metadata.supports_scope("openid") => {
-            changes.push(Change::set("scopes", "openid"))
+            changes.push(Change::set(ProfileKey::Scopes, "openid"))
         }
         (None, false) => {
             return Err(invalid(
@@ -194,11 +211,11 @@ pub fn plan(
         }
     }
 
-    if grant == InitGrant::AuthorizationCode {
+    if grant == GrantType::AuthorizationCode {
         match (&settings.redirect, had(|e| e.redirect.is_some())) {
-            (Some(url), _) => changes.push(Change::set("redirect", url.clone())),
+            (Some(url), _) => changes.push(Change::set(ProfileKey::Redirect, url.clone())),
             (None, true) => {}
-            (None, false) => changes.push(Change::set("redirect", DEFAULT_REDIRECT)),
+            (None, false) => changes.push(Change::set(ProfileKey::Redirect, DEFAULT_REDIRECT)),
         }
     } else if settings.redirect.is_some() {
         warnings
@@ -211,6 +228,15 @@ pub fn plan(
         warnings.push(format!(
             "aurl authenticates the client with HTTP Basic (client_secret_basic), but the server lists: {}",
             list(&metadata.token_endpoint_auth_methods_supported)
+        ));
+    }
+    if let Some(old) = existing
+        .and_then(|e| e.auth_server.as_deref())
+        .filter(|old| *old != settings.auth_server)
+    {
+        warnings.push(format!(
+            "the profile used the authorization server {}; its client_id and client_secret are kept and will now be sent to {}, and a cached token for this profile stays valid until it expires",
+            old, settings.auth_server
         ));
     }
     if had(|e| e.auth_server_token_endpoint.is_some() || e.auth_server_auth_endpoint.is_some()) {
@@ -237,6 +263,9 @@ pub struct Stores<'a> {
 
 /// 標準入力の 1 行目をシークレットとして読む
 pub fn read_secret_from_stdin() -> Result<String, String> {
+    if std::io::stdin().is_terminal() {
+        info!("Type the client secret and press Enter (what you type is shown on the screen).");
+    }
     let mut line = String::new();
     std::io::stdin()
         .read_line(&mut line)
@@ -262,14 +291,11 @@ pub async fn run(
         .profiles
         .read(&settings.profile)
         .map_err(InitError::Profile)?;
-    let client_secret = match &settings.client_secret {
-        Some(SecretInput::Env(name)) => Some(SecretRef::Env(name.clone())),
-        Some(SecretInput::Stdin) => Some(SecretRef::Literal(
-            read_stdin().map_err(InitError::Invalid)?,
-        )),
-        None => None,
+    let stdin_secret = match settings.client_secret {
+        Some(SecretInput::Stdin) => Some(read_stdin().map_err(InitError::Invalid)?),
+        _ => None,
     };
-    let plan = plan(settings, &metadata, existing.as_ref(), client_secret)?;
+    let plan = plan(settings, &metadata, existing.as_ref(), stdin_secret)?;
     for warning in &plan.warnings {
         warn!("{}", warning);
     }
@@ -327,23 +353,26 @@ fn describe(name: &str, created: bool, data: &ProfileData) -> String {
         }
     };
     let text = |v: &Option<String>| v.as_deref().map(quote);
-    add("auth_server", text(&data.auth_server));
-    add("grant_type", text(&data.grant_type));
-    add("client_id", text(&data.client_id));
+    add(ProfileKey::AuthServer.as_str(), text(&data.auth_server));
+    add(ProfileKey::GrantType.as_str(), text(&data.grant_type));
+    add(ProfileKey::ClientId.as_str(), text(&data.client_id));
     add(
-        "client_secret",
+        ProfileKey::ClientSecret.as_str(),
         data.client_secret.as_ref().map(describe_secret),
     );
-    add("username", text(&data.username));
-    add("password", data.password.as_ref().map(describe_secret));
-    add("scopes", text(&data.scopes));
-    add("redirect", text(&data.redirect));
+    add(ProfileKey::Username.as_str(), text(&data.username));
     add(
-        "auth_server_auth_endpoint",
+        ProfileKey::Password.as_str(),
+        data.password.as_ref().map(describe_secret),
+    );
+    add(ProfileKey::Scopes.as_str(), text(&data.scopes));
+    add(ProfileKey::Redirect.as_str(), text(&data.redirect));
+    add(
+        ProfileKey::AuthServerAuthEndpoint.as_str(),
         text(&data.auth_server_auth_endpoint),
     );
     add(
-        "auth_server_token_endpoint",
+        ProfileKey::AuthServerTokenEndpoint.as_str(),
         text(&data.auth_server_token_endpoint),
     );
     lines.join("\n")
@@ -402,11 +431,11 @@ mod test {
         assert_eq!(
             p.changes,
             vec![
-                Change::set("auth_server", "https://idp.example.com"),
-                Change::set("grant_type", "authorization_code"),
-                Change::set("client_id", "abc"),
-                Change::set("scopes", "openid"),
-                Change::set("redirect", DEFAULT_REDIRECT),
+                Change::set(ProfileKey::AuthServer, "https://idp.example.com"),
+                Change::set(ProfileKey::GrantType, "authorization_code"),
+                Change::set(ProfileKey::ClientId, "abc"),
+                Change::set(ProfileKey::Scopes, "openid"),
+                Change::set(ProfileKey::Redirect, DEFAULT_REDIRECT),
             ]
         );
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
@@ -431,7 +460,7 @@ mod test {
 
         // 明示すれば警告つきで通る
         let mut s = settings();
-        s.grant = Some(InitGrant::AuthorizationCode);
+        s.grant = Some(GrantType::AuthorizationCode);
         let p = plan_ok(&s, &m, None);
         assert!(p.warnings.iter().any(|w| w.contains("S256")));
     }
@@ -441,7 +470,7 @@ mod test {
         let mut m = metadata();
         m.grant_types_supported = Some(vec!["authorization_code".to_string()]);
         let mut s = settings();
-        s.grant = Some(InitGrant::ClientCredentials);
+        s.grant = Some(GrantType::ClientCredentials);
         let message = plan_err(&s, &m, None);
         assert!(message.contains("client_credentials") && message.contains("authorization_code"));
     }
@@ -449,14 +478,10 @@ mod test {
     #[test]
     fn client_credentials_needs_no_redirect_and_warns_without_a_secret() {
         let mut s = settings();
-        s.grant = Some(InitGrant::ClientCredentials);
+        s.grant = Some(GrantType::ClientCredentials);
         s.redirect = Some("http://localhost/cb".to_string());
         let p = plan_ok(&s, &metadata(), None);
-        assert!(
-            !p.changes
-                .iter()
-                .any(|c| matches!(c, Change::Set("redirect", _)))
-        );
+        assert!(!p.changes.iter().any(|c| c.key == ProfileKey::Redirect));
         assert!(p.warnings.iter().any(|w| w.contains("client secret")));
         assert!(p.warnings.iter().any(|w| w.contains("--redirect")));
     }
@@ -464,40 +489,65 @@ mod test {
     #[test]
     fn the_password_grant_requires_a_username_and_a_password_reference() {
         let mut s = settings();
-        s.grant = Some(InitGrant::Password);
+        s.grant = Some(GrantType::Password);
         assert!(plan_err(&s, &metadata(), None).contains("--username"));
         s.username = Some("u".to_string());
         assert!(plan_err(&s, &metadata(), None).contains("--password-env"));
         s.password_env = Some("PW".to_string());
         let p = plan_ok(&s, &metadata(), None);
         assert!(p.changes.contains(&Change::set_secret(
-            "password",
+            ProfileKey::Password,
             SecretRef::Env("PW".to_string())
         )));
     }
 
     #[test]
     fn a_secret_from_stdin_is_written_with_a_plain_text_warning_and_env_is_not() {
-        let literal = plan(
-            &settings(),
-            &metadata(),
-            None,
-            Some(SecretRef::Literal("s".into())),
-        )
-        .unwrap();
+        let mut stdin = settings();
+        stdin.client_secret = Some(SecretInput::Stdin);
+        let literal = plan(&stdin, &metadata(), None, Some("s".to_string())).unwrap();
         assert!(literal.warnings.iter().any(|w| w.contains("plain text")));
-        let env = plan(
-            &settings(),
-            &metadata(),
-            None,
-            Some(SecretRef::Env("X".into())),
-        )
-        .unwrap();
+        assert!(literal.changes.contains(&Change::set_secret(
+            ProfileKey::ClientSecret,
+            SecretRef::Literal("s".into())
+        )));
+        // stdin を指定したのに値が渡らなければ、黙って secret なしで書かずにエラーにする
+        assert!(plan(&stdin, &metadata(), None, None).is_err());
+
+        let mut env = settings();
+        env.client_secret = Some(SecretInput::Env("X".to_string()));
+        let env = plan(&env, &metadata(), None, None).unwrap();
         assert!(env.warnings.is_empty());
         assert!(env.changes.contains(&Change::set_secret(
-            "client_secret",
+            ProfileKey::ClientSecret,
             SecretRef::Env("X".into())
         )));
+    }
+
+    #[test]
+    fn pointing_an_existing_profile_at_another_server_warns_that_credentials_are_kept() {
+        let existing = ProfileData::parse(
+            "auth_server = \"https://old.example.com\"\ngrant_type = \"client_credentials\"\nclient_id = \"a\"\nscopes = \"s\"\n",
+        )
+        .unwrap();
+        let mut s = settings();
+        s.client_id = None;
+        let p = plan_ok(&s, &metadata(), Some(&existing));
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.contains("old.example.com") && w.contains("kept"))
+        );
+        // 同じサーバなら警告しない
+        s.auth_server = "https://old.example.com".to_string();
+        let mut m = metadata();
+        m.issuer = "https://old.example.com".to_string();
+        assert!(
+            !plan_ok(&s, &m, Some(&existing))
+                .warnings
+                .iter()
+                .any(|w| w.contains("kept"))
+        );
     }
 
     #[test]
@@ -511,7 +561,10 @@ mod test {
         let p = plan_ok(&s, &metadata(), Some(&existing));
         assert_eq!(
             p.changes,
-            vec![Change::set("auth_server", "https://idp.example.com")]
+            vec![Change::set(
+                ProfileKey::AuthServer,
+                "https://idp.example.com"
+            )]
         );
 
         s.scopes = Some("write".to_string());
@@ -519,8 +572,8 @@ mod test {
         assert_eq!(
             p.changes,
             vec![
-                Change::set("auth_server", "https://idp.example.com"),
-                Change::set("scopes", "write"),
+                Change::set(ProfileKey::AuthServer, "https://idp.example.com"),
+                Change::set(ProfileKey::Scopes, "write"),
             ]
         );
     }

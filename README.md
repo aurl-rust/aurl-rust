@@ -65,7 +65,7 @@ aurl keeps its files in two places. Both follow the XDG Base Directory conventio
 
 On Windows the defaults are under `%APPDATA%` and `%LOCALAPPDATA%`. Files aurl writes are readable only by you (`0600`).
 
-> **Breaking change.** The old `~/.aurl/profiles` (INI) and `~/.aurl/token/` are no longer read, and nothing is migrated. Create the profiles again with `aurl init`, or write them in the new format below.
+> **Breaking change.** The old `~/.aurl/profiles` (INI) and `~/.aurl/token/` are no longer read, and nothing is migrated. Create the profiles again with `aurl init`, or write them in the new format below. Once you no longer need them, delete `~/.aurl/`: it still holds your old client secrets and access tokens in plain text.
 
 ## Quick start: `aurl init`
 

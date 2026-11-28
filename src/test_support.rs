@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 
 use reqwest::Client;
 
@@ -13,14 +14,20 @@ pub fn bind() -> (TcpListener, String) {
 }
 
 /// 登録した応答を返すモックサーバをバックグラウンドで動かす。
-/// `routes` は (パス, ステータス, 本文)。登録のないパスは 404
-pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) {
+/// `routes` は (パス, ステータス, 本文)。登録のないパスは 404。
+/// 戻り値は、受け取ったリクエスト（ヘッダーを含む生の文字列）の記録
+pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) -> Arc<Mutex<Vec<String>>> {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&received);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap_or(0);
             let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            if let Ok(mut log) = record.lock() {
+                log.push(request.clone());
+            }
             let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
             let (status, body) = routes
                 .iter()
@@ -36,6 +43,7 @@ pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) {
             let _ = stream.write_all(response.as_bytes());
         }
     });
+    received
 }
 
 /// 環境のプロキシ設定（`HTTP_PROXY` など）に左右されない HTTP クライアント

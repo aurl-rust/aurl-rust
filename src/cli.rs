@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use log::{debug, warn};
@@ -7,17 +8,17 @@ use reqwest::{Client, StatusCode};
 use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{DiscoveryError, discover};
 use crate::init::{InitError, Stores, read_secret_from_stdin};
-use crate::oauth2::{Endpoints, OAuth2Config, TokenCache};
+use crate::oauth2::{Endpoints, OAuth2Config, TokenCache, needs_discovery};
 use crate::options::{Command, InitOpts, Opts};
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
 use crate::request::{Dispatcher, RequestError, Response, same_origin_redirect_policy};
-use crate::settings::{InitGrant, InitSettings, Settings, SettingsError};
+use crate::settings::{InitSettings, Settings, SettingsError};
 
 #[derive(Debug)]
 pub enum AppError {
     Paths(PathsError),
-    ProfileNotFound(String),
+    ProfileNotFound { name: String, dir: PathBuf },
     Profile(ProfileError),
     Init(InitError),
     Discovery(DiscoveryError),
@@ -29,8 +30,14 @@ impl Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AppError::Paths(e) => write!(f, "{}", e),
-            AppError::ProfileNotFound(s) => write!(f, "Profile not found: {}", s),
-            AppError::Profile(e) => write!(f, "Invalid profile: {}", e),
+            AppError::ProfileNotFound { name, dir } => write!(
+                f,
+                "Profile not found: {} (looked for {}). Create it with `aurl init --auth-server <URL> --client-id <ID> -p {}`",
+                name,
+                dir.join(format!("{}.toml", name)).display(),
+                name
+            ),
+            AppError::Profile(e) => write!(f, "{}", e),
             AppError::Init(e) => write!(f, "{}", e),
             AppError::Discovery(e) => write!(f, "{}", e),
             AppError::InvalidOption(e) => write!(f, "Invalid option: {}", e),
@@ -73,15 +80,20 @@ pub async fn execute(command: Command) -> Result<Outcome, AppError> {
     }
 }
 
+/// リダイレクトは同一オリジンだけを追う（トークンやシークレットを別のサーバーに渡さないため）
+fn http_client() -> Result<Client, AppError> {
+    Client::builder()
+        .redirect(same_origin_redirect_policy())
+        .build()
+        .map_err(|e| AppError::RequestError(RequestError::Http(e)))
+}
+
 /// `aurl init`: メタデータを取得して、プロファイルを作成・更新する
 async fn execute_init(opts: InitOpts) -> Result<Outcome, AppError> {
     debug!("{:?}", opts);
     let settings = InitSettings::resolve(opts).map_err(AppError::InvalidOption)?;
     let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
-    let client = Client::builder()
-        .redirect(same_origin_redirect_policy())
-        .build()
-        .map_err(|e| AppError::RequestError(RequestError::Http(e)))?;
+    let client = http_client()?;
     let profiles = ProfileStore::new(paths.profiles_dir());
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let stores = Stores {
@@ -102,18 +114,13 @@ async fn endpoints_for(
     store: &AuthServerStore,
     timeout: Duration,
 ) -> Result<Endpoints, AppError> {
-    let Some(auth_server) = data.auth_server.as_deref() else {
+    let Some(auth_server) = data
+        .auth_server
+        .as_deref()
+        .filter(|_| needs_discovery(data))
+    else {
         return Ok(Endpoints::default());
     };
-    let needs_authorization_endpoint = data
-        .grant_type
-        .as_deref()
-        .and_then(InitGrant::parse)
-        .is_some_and(|g| g == InitGrant::AuthorizationCode)
-        && data.auth_server_auth_endpoint.is_none();
-    if data.auth_server_token_endpoint.is_some() && !needs_authorization_endpoint {
-        return Ok(Endpoints::default());
-    }
     let metadata = match store.load(auth_server) {
         Some(metadata) => metadata,
         None => {
@@ -138,11 +145,11 @@ async fn execute_request(opts: Opts) -> Result<Outcome, AppError> {
     let data = ProfileStore::new(paths.profiles_dir())
         .read(&opts.profile)
         .map_err(AppError::Profile)?
-        .ok_or_else(|| AppError::ProfileNotFound(opts.profile.clone()))?;
-    let client = Client::builder()
-        .redirect(same_origin_redirect_policy())
-        .build()
-        .map_err(|e| AppError::RequestError(RequestError::Http(e)))?;
+        .ok_or_else(|| AppError::ProfileNotFound {
+            name: opts.profile.clone(),
+            dir: paths.profiles_dir(),
+        })?;
+    let client = http_client()?;
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let endpoints = endpoints_for(
         &data,

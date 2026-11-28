@@ -157,7 +157,7 @@ Dependabot (`.github/dependabot.yml`) opens weekly PRs for Cargo dependencies, G
 
 Project settings live in `.claude/settings.json`:
 
-- **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.config/aurl/` and `~/.local/state/aurl/` is denied because they hold client secrets and cached access tokens — never read, print, or commit their contents.
+- **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.config/aurl/` and `~/.local/state/aurl/` is denied because they hold client secrets and cached access tokens — never read, print, or commit their contents. The old `~/.aurl/` stays denied too: existing machines still have plain-text secrets and tokens there, which aurl no longer reads.
 - **PostToolUse hook** (`.claude/hooks/fmt-rs.sh`): runs `cargo fmt` after any `.rs` file is edited.
 - **Stop hook** (`.claude/hooks/check-on-stop.sh`): when uncommitted Rust/Cargo changes exist, runs `cargo fmt --check` and `cargo clippy -- -D warnings` before finishing, and sends failures back to be fixed. Tests are not run by the hook; run `cargo test --verbose` yourself before committing.
 - **Plugins**: pstack is enabled via `extraKnownMarketplaces` / `enabledPlugins` (see [pstack](#pstack-project-plugin)).

@@ -95,7 +95,7 @@ fn api_client_builder() -> ClientBuilder {
 fn build_client(builder: ClientBuilder) -> Result<Client, AppError> {
     builder
         .build()
-        .map_err(|e| AppError::RequestError(RequestError::Http(e)))
+        .map_err(|e| AppError::RequestError(e.into()))
 }
 
 async fn execute_init(opts: InitOpts) -> Result<Outcome, AppError> {
@@ -284,7 +284,7 @@ async fn run_request(
             let body = res
                 .text()
                 .await
-                .map_err(|e| AppError::RequestError(RequestError::Http(e)))?;
+                .map_err(|e| AppError::RequestError(e.into()))?;
             let body = match settings.format {
                 Format::Plain => body,
                 Format::Json => report::response(status, &headers, &body, started.elapsed(), token),

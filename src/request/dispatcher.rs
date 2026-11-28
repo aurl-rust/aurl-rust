@@ -5,7 +5,7 @@ use crate::oauth2::{AccessTokenError, OAuth2Config, TokenCache};
 use crate::output::{Curl, Output, Type};
 use crate::request::error::RequestError;
 use crate::request::modifier::{RequestModifier, auth_header, body, headers, timeout};
-use crate::request::response::{Response, TokenSource};
+use crate::request::response::{Response, TokenSource, describe};
 use crate::settings::Settings;
 
 pub struct Clients {
@@ -64,13 +64,13 @@ impl Dispatcher {
             match &settings.output {
                 Type::Curl => {
                     return Ok(Response::SnippetGenerated {
-                        snippet: Curl::output(&req.build().map_err(RequestError::Http)?),
+                        snippet: Curl::output(&req.build()?),
                         token: source,
                     });
                 }
                 Type::None => {
-                    let res = req.send().await.map_err(RequestError::Http)?;
-                    debug!("{:?}", res);
+                    let res = req.send().await?;
+                    debug!("{}", describe(&res));
                     attempts += 1;
                     if should_refresh_token(res.status(), attempts) {
                         self.cache.remove(&settings.profile);

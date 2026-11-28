@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::fmt::{Debug, Display};
 use std::fs;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind};
@@ -14,7 +14,7 @@ use crate::fsutil::write_private_atomic;
 
 const EXPIRY_LEEWAY_SECS: u64 = 30;
 
-#[derive(Deserialize, Debug, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct AccessToken {
     pub access_token: String,
     token_type: String,
@@ -24,6 +24,12 @@ pub struct AccessToken {
     scope: Option<String>,
     id_token: Option<String>,
     ttl: Option<u64>,
+}
+
+impl Debug for AccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(self, f)
+    }
 }
 
 impl Display for AccessToken {
@@ -357,8 +363,9 @@ mod test {
     }
 
     #[test]
-    fn display_does_not_leak_token() {
+    fn display_and_debug_do_not_leak_token() {
         assert!(!format!("{}", token(1)).contains("aaaaaa"));
+        assert!(!format!("{:?}", token(1)).contains("aaaaaa"));
     }
 }
 

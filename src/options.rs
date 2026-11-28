@@ -1,8 +1,11 @@
+use std::fmt::{self, Debug, Formatter};
+
 use crate::output::Type;
+use crate::redact::{ByteCount, redact_argument, redact_url_str};
 use clap::Parser;
 use reqwest::Method;
 
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[command(
     arg_required_else_help = true,
     after_help = "To create a profile from an authorization server's metadata, run `aurl init --help`."
@@ -43,6 +46,43 @@ pub struct Opts {
     /// Print the result (and any error) as one JSON object on stdout
     #[arg(long)]
     pub json: bool,
+}
+
+impl Debug for Opts {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let Opts {
+            profile,
+            request,
+            header,
+            verbose,
+            auth_header_template,
+            output,
+            timeout,
+            url,
+            data,
+            callback_port,
+            non_interactive,
+            json,
+        } = self;
+        let header: Vec<String> = header.iter().map(|h| redact_argument(h, ':')).collect();
+        let auth_header_template = auth_header_template
+            .as_deref()
+            .map(|t| redact_argument(t, '='));
+        f.debug_struct("Opts")
+            .field("profile", profile)
+            .field("request", request)
+            .field("header", &header)
+            .field("verbose", verbose)
+            .field("auth_header_template", &auth_header_template)
+            .field("output", output)
+            .field("timeout", timeout)
+            .field("url", &redact_url_str(url))
+            .field("data", &data.as_ref().map(|d| ByteCount(d.len())))
+            .field("callback_port", callback_port)
+            .field("non_interactive", non_interactive)
+            .field("json", json)
+            .finish()
+    }
 }
 
 #[derive(Parser, Debug)]
@@ -154,6 +194,37 @@ mod test {
             opts.header,
             vec!["X-A: 1".to_string(), "X-B: 2".to_string()]
         );
+    }
+
+    #[test]
+    fn debug_shows_no_header_value_body_or_query_value() {
+        let opts = Opts::try_parse_from([
+            "aurl",
+            "-H",
+            "Authorization: Bearer hidden-1",
+            "-H",
+            "Accept: hidden-2",
+            "-H",
+            "Authorization hidden-3",
+            "--auth-header-template",
+            "x-auth=hidden-4 $token",
+            "-d",
+            "password=hidden-5",
+            "https://u:hidden-6@example.com/p?access_token=hidden-7",
+        ])
+        .unwrap();
+
+        let text = format!("{:?}", Command::Request(opts));
+
+        assert!(!text.contains("hidden"), "{}", text);
+        for expected in [
+            "authorization:<redacted>",
+            "x-auth=<redacted>",
+            "<17 bytes>",
+            "access_token=<redacted>",
+        ] {
+            assert!(text.contains(expected), "{}: {}", expected, text);
+        }
     }
 
     #[test]

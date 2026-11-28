@@ -1,3 +1,4 @@
+use std::fmt::{self, Debug, Formatter};
 use std::str::FromStr;
 
 use log::debug;
@@ -5,23 +6,37 @@ use reqwest::RequestBuilder;
 use reqwest::header::{HeaderName, HeaderValue};
 
 use super::RequestModifier;
+use crate::redact::{Redacted, redact_argument};
 use crate::request::RequestError;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthHeaderTemplate {
     name: HeaderName,
     value: String,
+}
+
+impl Debug for AuthHeaderTemplate {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthHeaderTemplate")
+            .field("name", &self.name)
+            .field("value", &Redacted)
+            .finish()
+    }
 }
 
 impl AuthHeaderTemplate {
     pub fn parse(template: &str) -> Result<AuthHeaderTemplate, String> {
         let (name, value) = template
             .split_once('=')
-            .ok_or_else(|| format!("must be NAME=VALUE: {}", template))?;
+            .ok_or_else(|| "must be NAME=VALUE".to_string())?;
         if !value.contains("$token") {
-            return Err(format!("no '$token' placeholder: {}", template));
+            return Err(format!(
+                "no '$token' placeholder: {}",
+                redact_argument(template, '=')
+            ));
         }
-        let name = HeaderName::from_str(name.trim()).map_err(|e| format!("{}: {}", name, e))?;
+        let name =
+            HeaderName::from_str(name.trim()).map_err(|e| format!("the header name: {}", e))?;
         Ok(AuthHeaderTemplate {
             name,
             value: value.trim().to_string(),

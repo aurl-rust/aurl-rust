@@ -1,15 +1,21 @@
-use crate::error_chain::with_causes;
+use crate::error_chain::{HttpError, with_causes};
 use crate::oauth2::AccessTokenError;
 use std::fmt::Display;
 
 #[derive(Debug)]
 pub enum RequestError {
     OAuth(AccessTokenError),
-    Http(reqwest::Error),
+    Http(HttpError),
     InvalidHeader(String),
 }
 
 impl std::error::Error for RequestError {}
+
+impl From<reqwest::Error> for RequestError {
+    fn from(e: reqwest::Error) -> Self {
+        RequestError::Http(e.into())
+    }
+}
 
 impl Display for RequestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

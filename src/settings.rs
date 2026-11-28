@@ -31,7 +31,7 @@
 //! プロファイルから取り込む既定値: `default_user_agent`（→ User-Agent）、
 //! `default_content_type`（→ Content-Type）、`default_auth_header_template`（→ 認証ヘッダー）。
 
-use std::fmt::Display;
+use std::fmt::{self, Debug, Display, Formatter};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ use crate::oauth2::{GrantType, OAuth2Config};
 use crate::options::{InitOpts, Opts};
 use crate::output::Type as OutputMode;
 use crate::profile::{ProfileError, is_valid_name};
+use crate::redact::{ByteCount, RedactedHeaders, redact_argument, redact_url_str};
 use crate::report::Format;
 use crate::request::AuthHeaderTemplate;
 use crate::version;
@@ -55,13 +56,32 @@ pub struct Settings {
     pub format: Format,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RequestSpec {
     pub method: Method,
     pub url: String,
     pub headers: HeaderMap,
     pub body: Option<String>,
     pub timeout: Duration,
+}
+
+impl Debug for RequestSpec {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let RequestSpec {
+            method,
+            url,
+            headers,
+            body,
+            timeout,
+        } = self;
+        f.debug_struct("RequestSpec")
+            .field("method", method)
+            .field("url", &redact_url_str(url))
+            .field("headers", &RedactedHeaders(headers))
+            .field("body", &body.as_ref().map(|b| ByteCount(b.len())))
+            .field("timeout", timeout)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -206,7 +226,10 @@ fn resolve_headers(args: &[String], profile: &OAuth2Config) -> Result<HeaderMap,
     let mut headers = HeaderMap::with_capacity(args.len() + 2);
     for arg in args {
         let (name, value) = arg.split_once(':').ok_or_else(|| {
-            SettingsError::InvalidHeader(format!("header must be NAME: VALUE: {}", arg))
+            SettingsError::InvalidHeader(format!(
+                "header must be NAME: VALUE: {}",
+                redact_argument(arg, ':')
+            ))
         })?;
         let (name, value) = parse_header(name, value)?;
         headers.append(name, value);
@@ -238,7 +261,7 @@ fn insert_if_absent(
 
 fn parse_header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), SettingsError> {
     let header_name = HeaderName::from_str(name.trim())
-        .map_err(|e| SettingsError::InvalidHeader(format!("{}: {}", name, e)))?;
+        .map_err(|e| SettingsError::InvalidHeader(format!("the header name: {}", e)))?;
     let header_value = HeaderValue::from_str(value.trim())
         .map_err(|e| SettingsError::InvalidHeader(format!("{}: {}", name, e)))?;
     Ok((header_name, header_value))
@@ -399,6 +422,32 @@ mod test {
 
         let s = resolve(&[], &p).unwrap();
         assert_eq!(s.auth.header_template.unwrap().name().as_str(), "x-profile");
+    }
+
+    #[test]
+    fn debug_shows_no_sensitive_header_value_body_or_query_value() {
+        let opts = Opts::try_parse_from([
+            "aurl",
+            "-H",
+            "Authorization: Bearer hidden-1",
+            "-H",
+            "X-Api-Key: hidden-2",
+            "-H",
+            "Accept: text/plain",
+            "--auth-header-template",
+            "x-custom=hidden-3 $token",
+            "-d",
+            "password=hidden-4",
+            "https://u:hidden-5@example.com/p?access_token=hidden-6",
+        ])
+        .unwrap();
+        let s = Settings::resolve(opts, &profile()).unwrap();
+
+        for text in [format!("{:?}", s), format!("{:?}", s.request)] {
+            assert!(!text.contains("hidden"), "{}", text);
+            assert!(text.contains("text/plain"), "{}", text);
+            assert!(text.contains("<17 bytes>"), "{}", text);
+        }
     }
 
     #[test]

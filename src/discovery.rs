@@ -5,7 +5,8 @@ use reqwest::{Client, Url, header::ACCEPT};
 use serde::{Deserialize, Serialize};
 use url::Host;
 
-use crate::error_chain::with_causes;
+use crate::error_chain::{HttpError, with_causes};
+use crate::redact::{redact_url, redact_url_str};
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
@@ -99,8 +100,7 @@ impl Display for DiscoveryError {
 }
 
 fn check_url(value: &str, what: &str) -> Result<Url, String> {
-    let url =
-        Url::parse(value).map_err(|e| format!("{} is not a valid URL ({}): {}", what, e, value))?;
+    let url = Url::parse(value).map_err(|e| format!("{} is not a valid URL ({})", what, e))?;
     let allowed = match url.scheme() {
         "https" => true,
         "http" => is_loopback(&url),
@@ -109,14 +109,19 @@ fn check_url(value: &str, what: &str) -> Result<Url, String> {
     if !allowed {
         return Err(format!(
             "{} must be an https URL (http is allowed only for localhost): {}",
-            what, value
+            what,
+            redact_url(&url)
         ));
     }
     if url.host().is_none() {
-        return Err(format!("{} has no host: {}", what, value));
+        return Err(format!("{} has no host: {}", what, redact_url(&url)));
     }
     if url.fragment().is_some() {
-        return Err(format!("{} must not have a fragment: {}", what, value));
+        return Err(format!(
+            "{} must not have a fragment: {}",
+            what,
+            redact_url(&url)
+        ));
     }
     Ok(url)
 }
@@ -157,7 +162,7 @@ pub fn candidate_urls(auth_server: &str) -> Result<Vec<Url>, DiscoveryError> {
 }
 
 fn invalid_server(auth_server: &str, why: &str) -> DiscoveryError {
-    DiscoveryError::InvalidAuthServer(format!("{} ({})", auth_server, why))
+    DiscoveryError::InvalidAuthServer(format!("{} ({})", redact_url_str(auth_server), why))
 }
 
 /// Auth0 などは issuer の末尾に `/` を付けて返す
@@ -237,12 +242,16 @@ async fn fetch(
         .timeout(timeout)
         .send()
         .await
-        .map_err(|e| with_causes(&e))?;
+        .map_err(|e| with_causes(&HttpError::from(e)))?;
     if !res.status().is_success() {
         return Err(format!("HTTP {}", res.status()));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|e| with_causes(&e))? {
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| with_causes(&HttpError::from(e)))?
+    {
         if body.len() + chunk.len() > MAX_BODY_BYTES {
             return Err(format!(
                 "the response is larger than {} bytes",
@@ -258,6 +267,19 @@ async fn fetch(
 mod test {
     use super::*;
     use crate::test_support::{bind, client, serve};
+
+    #[test]
+    fn a_rejected_url_is_reported_without_its_secret_parts() {
+        for url in [
+            "https://idp.example.com/?key=hidden",
+            "https://idp.example.com/#hidden",
+            "http://user:hidden@idp.example.com",
+            "idp.example.com/?key=hidden",
+        ] {
+            let message = candidate_urls(url).unwrap_err().to_string();
+            assert!(!message.contains("hidden"), "{} -> {}", url, message);
+        }
+    }
     use proptest::prelude::*;
     use std::net::TcpListener;
 

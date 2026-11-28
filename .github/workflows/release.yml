@@ -47,13 +47,13 @@ jobs:
         if: ${{ !contains(matrix.target, 'windows') }}
         run: |
           zip -j aurl-rust-${{ matrix.target }}.zip \
-            target/${{ matrix.target }}/release/aurl-rust
+            target/${{ matrix.target }}/release/aurl
 
       - name: Package artifact (Windows)
         if: ${{ contains(matrix.target, 'windows') }}
         run: |
           zip -j aurl-rust-${{ matrix.target }}.zip \
-            target/${{ matrix.target }}/release/aurl-rust.exe
+            target/${{ matrix.target }}/release/aurl.exe
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

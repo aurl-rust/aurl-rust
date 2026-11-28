@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- **Breaking:** rename the command from `aurl-rust` to `aurl` (the crate, the repository and the release archive names are unchanged)
+- Stop installing the unused `version` binary with `cargo install`
 - Remove the Claude review, review reply and auto-merge workflows; `main` requires the CI jobs to pass, and auto-merge is enabled per pull request (automatically for Dependabot patch and minor updates)
 - Run CodeQL on pushes to `main` and weekly instead of on every pull request
 - Enable the pstack Claude Code plugin for the project (pinned commit, no auto-update); CLAUDE.md defines how it fits the existing skills

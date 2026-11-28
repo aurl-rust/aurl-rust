@@ -17,10 +17,14 @@ $ cargo install --git https://github.com/cm-kazup0n/aurl-rust.git --locked
 
 installing with `--locked` is recommended.
 
+The command is `aurl`.
+
+> **Breaking change.** Up to 0.1.3 the command was `aurl-rust`: update your scripts and aliases. If you installed it with `cargo install`, run `cargo uninstall aurl-rust` before installing again, otherwise the old command stays. The releases up to 0.1.3 contain the old name. The Go [aurl](https://github.com/classmethod/aurl) also installs an `aurl` command; if you have both, the one that comes first in `PATH` runs.
+
 ## Usage
 
 ```
-Usage: aurl-rust [OPTIONS] <URL>
+Usage: aurl [OPTIONS] <URL>
 
 Arguments:
   <URL>  Request URL
@@ -44,6 +48,10 @@ Options:
           Request body
       --callback-port <CALLBACK_PORT>
           Override the port of the redirect URL for authorization_code grant (used for both redirect_uri and the local callback server)
+      --non-interactive
+          Never open a browser or wait for a sign-in. Exit with code 3 when a token needs one
+      --json
+          Print the result (and any error) as one JSON object on stdout
   -h, --help
           Print help
 

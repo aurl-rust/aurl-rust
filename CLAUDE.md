@@ -91,6 +91,12 @@ GitHub Actions runs on every push (`.github/workflows/test.yml`):
 
 Targets tested: `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-gnu`.
 
+Review and auto-merge flow (details: `.github/REVIEW_FLOW.md`):
+- `claude-review.yml`: `review` job auto-reviews every PR with inline comments; `address` job then handles each unresolved thread — fix and push, decline with a reason, or hand off to a human (`needs-human` label, left unresolved).
+- `review-threads.yml`: required check that every review thread has a reply (fix or reason). Thread resolution itself is enforced by the ruleset.
+- `dependabot-automerge.yml`: enables auto-merge for Dependabot patch/minor updates; majors get `needs-human`.
+- When you respond to a review comment, always reply with what you fixed (with the commit SHA) or why you are declining, then resolve the thread. Never resolve a thread without a reply.
+
 Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, builds release binaries for `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`, and publishes a (non-draft) GitHub release with generated release notes.
 
 ## Rust Version

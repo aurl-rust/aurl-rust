@@ -100,12 +100,14 @@ Targets tested: `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-window
 Branching: `main` is the only integration branch (the default branch). Always open PRs against `main` and check a PR's base branch before merging or labeling it. `dev` is no longer used.
 
 Review and auto-merge flow (details: `.github/REVIEW_FLOW.md`):
-- Code review is done by GitHub Copilot, requested automatically by the `main` ruleset. Review guidelines live in `.github/copilot-instructions.md`.
-- `review-address.yml`: when Copilot or a human submits a review, Claude handles each unresolved thread — fix and push, decline with a reason, or hand off to a human (`needs-human` label, left unresolved).
-- `review-threads.yml`: required check that Copilot has reviewed the PR and every review thread has a reply (fix or reason). Thread resolution itself is enforced by the ruleset.
+- `claude-review.yml`: Claude reviews each PR when it is opened, reopened or marked ready (not on every push; add the `re-review` label to review again; Dependabot PRs are re-reviewed on every update). It posts one review as the Claude GitHub App with a `<!-- claude-review verdict=approve|changes -->` marker. Review guidelines live in `.github/review-instructions.md` (read from the base branch, so a PR cannot change how it is judged). GitHub Copilot review is not used.
+- `review-address.yml`: when Claude Review or a human submits a review, Claude handles each unresolved thread — fix and push, decline with a reason, or hand off to a human (`needs-human` label, left unresolved).
+- `review-threads.yml`: required check that Claude Review has reviewed the PR and every review thread has a reply (fix or reason). Thread resolution itself is enforced by the ruleset (`.github/rulesets/main.json`).
+- `dependabot-approve.yml` (runs on `workflow_run` from the default branch): approves a Dependabot PR against `main` as github-actions only when it changes nothing but `Cargo.toml`, `Cargo.lock` or `.github/workflows/*.yml`, has no `needs-human` label, and Claude's review of the latest commit says `verdict=approve`.
 - `dependabot-automerge.yml`: enables auto-merge for Dependabot patch/minor updates; majors get `needs-human`.
-- `label-automerge.yml`: adding the `automerge` label to a PR against `main` enables auto-merge (removing it disables); a human approval is still required. Both auto-merge workflows ignore PRs whose base is not `main`, because `--auto` merges immediately on unprotected branches.
-- Merging requires 1 approval. Copilot approvals count only for PRs that change nothing but `Cargo.toml`, `Cargo.lock` or `.github/workflows/*.yml` (Dependabot updates); all other PRs need a human approval.
+- `label-automerge.yml`: adding the `automerge` label to a PR enables auto-merge (removing it disables); a human approval is still required.
+- Both auto-merge workflows and Dependabot Approve act only on PRs whose base is `main`, and the auto-merge workflows first check (`.github/scripts/check-branch-protection.sh`) that the ruleset requires an approval and status checks, because `--auto` merges immediately on unprotected branches.
+- Merging requires 1 approval. All PRs other than those Dependabot updates need a human approval.
 - When you respond to a review comment, always reply with what you fixed (with the commit SHA) or why you are declining, then resolve the thread. Never resolve a thread without a reply.
 
 Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, builds release binaries for `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`, and publishes a (non-draft) GitHub release with generated release notes.
@@ -121,6 +123,8 @@ Project settings live in `.claude/settings.json`:
 - **Permissions**: `cargo build/check/test/fmt/clippy` and read-only `git status/diff/log` are pre-approved. Reading or editing `~/.aurl/` is denied because it holds client secrets and cached access tokens — never read, print, or commit its contents.
 - **PostToolUse hook** (`.claude/hooks/fmt-rs.sh`): runs `cargo fmt` after any `.rs` file is edited.
 - **Stop hook** (`.claude/hooks/check-on-stop.sh`): when uncommitted Rust/Cargo changes exist, runs `cargo fmt --check` and `cargo clippy -- -D warnings` before finishing, and sends failures back to be fixed. Tests are not run by the hook; run `cargo test --verbose` yourself before committing.
+- **Project skills** (`.claude/skills/`):
+  - `github-review-ops`: the review / auto-merge flow (Claude Review, A/B/C replies to review comments, guards against auto-merging into unprotected branches)
 
 ## GitHub Communication Language
 

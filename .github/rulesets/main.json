@@ -4,18 +4,27 @@
   "enforcement": "active",
   "conditions": {
     "ref_name": {
-      "include": ["~DEFAULT_BRANCH"],
+      "include": [
+        "~DEFAULT_BRANCH"
+      ],
       "exclude": []
     }
   },
   "bypass_actors": [],
   "rules": [
-    { "type": "deletion" },
-    { "type": "non_fast_forward" },
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
     {
       "type": "pull_request",
       "parameters": {
-        "allowed_merge_methods": ["squash", "merge"],
+        "allowed_merge_methods": [
+          "squash",
+          "merge"
+        ],
         "dismiss_stale_reviews_on_push": true,
         "require_code_owner_review": false,
         "require_last_push_approval": false,
@@ -29,18 +38,19 @@
         "do_not_enforce_on_create": false,
         "strict_required_status_checks_policy": false,
         "required_status_checks": [
-          { "context": "build (x86_64-apple-darwin)" },
-          { "context": "build (aarch64-apple-darwin)" },
-          { "context": "build (x86_64-pc-windows-gnu)" },
-          { "context": "review-threads" }
+          {
+            "context": "build (x86_64-apple-darwin)"
+          },
+          {
+            "context": "build (aarch64-apple-darwin)"
+          },
+          {
+            "context": "build (x86_64-pc-windows-gnu)"
+          },
+          {
+            "context": "review-threads"
+          }
         ]
-      }
-    },
-    {
-      "type": "copilot_code_review",
-      "parameters": {
-        "review_on_push": false,
-        "review_draft_pull_requests": false
       }
     }
   ]

@@ -1,0 +1,57 @@
+name: Dependabot Approve
+
+# Claude Review が終わったら、Dependabot の依存更新 PR を条件付きで承認する（Copilot の承認の置き換え）。
+# workflow_run はデフォルトブランチ側のワークフロー定義で動くため、PR 側でこのファイルや
+# 条件を書き換えて自分の PR を承認させることはできない。
+# 承認には Settings → Actions → General の
+# "Allow GitHub Actions to create and approve pull requests" をオンにしておく必要がある。
+on:
+  workflow_run:
+    workflows: [Claude Review]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  approve:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check conditions and approve
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" \
+            --jq "[.[] | select(.state == \"open\" and .head.sha == \"$HEAD_SHA\")][0].number // empty")
+          if [ -z "$pr" ]; then echo "対象の PR がありません（新しいコミットが push された可能性）"; exit 0; fi
+
+          info=$(gh api "repos/$REPO/pulls/$pr")
+          author=$(echo "$info" | jq -r '.user.login')
+          if [ "$author" != "dependabot[bot]" ]; then echo "Dependabot の PR ではないため承認しません"; exit 0; fi
+          base=$(echo "$info" | jq -r '.base.ref')
+          if [ "$base" != "main" ]; then echo "main 向けの PR ではないため承認しません（$base）"; exit 0; fi
+          if echo "$info" | jq -e '[.labels[].name] | index("needs-human")' > /dev/null; then
+            echo "needs-human ラベルがあるため承認しません"; exit 0
+          fi
+
+          # 変更ファイルがすべて依存ファイルであること
+          others=$(gh api "repos/$REPO/pulls/$pr/files" --paginate --jq '.[].filename' \
+            | grep -Ev '^(Cargo\.toml|Cargo\.lock|\.github/workflows/[^/]+\.yml)$' || true)
+          if [ -n "$others" ]; then echo "依存ファイル以外の変更があるため承認しません:"; echo "$others"; exit 0; fi
+
+          # 最新コミットに対する Claude のレビューが approve 判定であること
+          verdict=$(gh api "repos/$REPO/pulls/$pr/reviews" --paginate \
+            --jq "[.[] | select(.user.type == \"Bot\" and (.user.login | test(\"claude\"; \"i\")) and .commit_id == \"$HEAD_SHA\" and (.body | contains(\"<!-- claude-review verdict=\")))] | last | .body // \"\"" \
+            | sed -n 's/.*<!-- claude-review verdict=\([a-z]*\) -->.*/\1/p' | tail -n 1)
+          if [ "$verdict" != "approve" ]; then echo "Claude のレビュー判定が approve ではありません（${verdict:-なし}）"; exit 0; fi
+
+          gh pr review "$pr" --repo "$REPO" --approve \
+            --body "依存ファイルだけの Dependabot の更新で、Claude のレビューに [must] / [should] の指摘がないため承認します。"
+          echo "PR #$pr を承認しました"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}

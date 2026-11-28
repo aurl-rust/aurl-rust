@@ -1,8 +1,8 @@
 name: Review Address
 
-# レビュー（GitHub Copilot または人）が投稿されたら、Claude が未解決のレビュースレッドを
+# レビュー（Claude Review または人）が投稿されたら、Claude が未解決のレビュースレッドを
 # 1 件ずつ「対応 / 見送り / 要判断」で返信し、対応・見送りのスレッドを解決済みにする。
-# レビュー自体は main のルールセットで Copilot に自動で依頼する（.github/copilot-instructions.md）。
+# レビュー自体は claude-review.yml が PR 作成時に投稿する（指示は .github/review-instructions.md）。
 on:
   pull_request_review:
     types: [submitted]
@@ -14,11 +14,13 @@ concurrency:
 
 jobs:
   address:
-    # Copilot か人のレビューで動く。Claude 自身の返信（これもレビュー扱い）では動かない。
-    # contains() は大文字小文字を区別しない（Copilot のログイン名表記の揺れを吸収）
+    # 人のレビューか、Claude Review のレビュー（本文に claude-review の目印がある）で動く。
+    # Claude 自身のスレッドへの返信（これもレビュー扱い、本文は空）では動かない。
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.review.user.type != 'Bot' || contains(github.event.review.user.login, 'copilot'))
+      (github.event.review.user.type != 'Bot' ||
+       (contains(github.event.review.user.login, 'claude') &&
+        contains(github.event.review.body, '<!-- claude-review verdict=')))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -55,7 +57,7 @@ jobs:
         if: steps.threads.outputs.unresolved != '0'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          allowed_bots: "dependabot[bot],Copilot,copilot-pull-request-reviewer[bot]"
+          allowed_bots: "dependabot[bot],claude[bot]"
           prompt: |
             REPO: ${{ github.repository }}
             REVIEWER: ${{ github.event.review.user.login }}

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use log::warn;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+use crate::digest::sha256_hex;
 use crate::discovery::AuthServerMetadata;
 use crate::fsutil::write_private_atomic;
 
@@ -24,9 +24,8 @@ impl AuthServerStore {
     }
 
     fn file(&self, auth_server: &str) -> PathBuf {
-        let digest = Sha256::digest(auth_server.as_bytes());
-        let hex: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
-        self.dir.join(format!("{}.json", hex))
+        self.dir
+            .join(format!("{}.json", sha256_hex(&[auth_server])))
     }
 
     pub fn load(&self, auth_server: &str) -> Option<AuthServerMetadata> {

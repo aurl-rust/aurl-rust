@@ -31,6 +31,16 @@ impl Display for AccessTokenError {
     }
 }
 
+impl AccessTokenError {
+    pub fn suggests_stale_endpoint(&self) -> bool {
+        matches!(
+            self,
+            AccessTokenError::HttpError(e)
+                if e.is_connect() || e.status() == Some(reqwest::StatusCode::NOT_FOUND)
+        )
+    }
+}
+
 impl From<SecretError> for AccessTokenError {
     fn from(e: SecretError) -> Self {
         AccessTokenError::Secret(e)

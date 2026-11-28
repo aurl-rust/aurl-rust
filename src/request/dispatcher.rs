@@ -20,9 +20,10 @@ impl Dispatcher {
         oauth2: &OAuth2Config,
     ) -> Result<Response, RequestError> {
         let spec = &settings.request;
+        let fingerprint = oauth2.fingerprint();
         let mut attempts = 0u8;
         loop {
-            let mut token = match self.cache.load(&settings.profile) {
+            let mut token = match self.cache.load(&settings.profile, &fingerprint) {
                 Some(t) => t,
                 None => oauth2
                     .get_access_token(&self.client, spec.timeout, settings.auth.callback_port)
@@ -32,7 +33,7 @@ impl Dispatcher {
             debug!("Get Token: {}", token);
 
             self.cache
-                .save(&settings.profile, &mut token)
+                .save(&settings.profile, &fingerprint, &mut token)
                 .unwrap_or_else(|err| warn!("can not save cache. {}", err));
 
             let mut req = self.client.request(spec.method.clone(), spec.url.clone());
@@ -72,6 +73,68 @@ fn should_refresh_token(status: StatusCode, attempts: u8) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::oauth2::Grant;
+    use crate::options::Opts;
+    use crate::secret::SecretRef;
+    use crate::test_support::{TempDir, bind, client, serve};
+    use clap::Parser;
+
+    const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
+
+    fn config(token_endpoint: &str, client_id: &str) -> OAuth2Config {
+        OAuth2Config {
+            grant: Grant::ClientCredentials,
+            token_endpoint: token_endpoint.to_string(),
+            client_id: client_id.to_string(),
+            client_secret: Some(SecretRef::Literal("s3cret".to_string())),
+            scopes: "read".to_string(),
+            default_content_type: None,
+            default_user_agent: None,
+            default_auth_header_template: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_token_is_reused_only_for_the_same_client() {
+        let (listener, base) = bind();
+        let received = serve(
+            listener,
+            vec![
+                ("/token".into(), 200, TOKEN.into()),
+                ("/api".into(), 200, "{}".into()),
+            ],
+        );
+        let dir = TempDir::new("dispatcher-fingerprint");
+        let dispatcher = Dispatcher {
+            client: client(),
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+        let token_requests = || {
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.starts_with("POST /token"))
+                .count()
+        };
+        let send = |client_id: &str| {
+            let config = config(&format!("{}/token", base), client_id);
+            let opts =
+                Opts::try_parse_from(["aurl", "-p", "dev", &format!("{}/api", base)]).unwrap();
+            let settings = Settings::resolve(opts, &config).unwrap();
+            let dispatcher = &dispatcher;
+            async move { dispatcher.send(&settings, &config).await.unwrap() }
+        };
+
+        send("client-a").await;
+        assert_eq!(token_requests(), 1);
+        send("client-a").await;
+        assert_eq!(token_requests(), 1);
+        send("client-b").await;
+        assert_eq!(token_requests(), 2);
+        send("client-b").await;
+        assert_eq!(token_requests(), 2);
+    }
 
     #[test]
     fn refresh_on_first_unauthorized() {

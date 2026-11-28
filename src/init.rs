@@ -70,6 +70,16 @@ fn warn_without_pkce(grant: GrantType, metadata: &AuthServerMetadata, warnings: 
     }
 }
 
+fn unsupported_grant(grant: GrantType, metadata: &AuthServerMetadata) -> Option<String> {
+    (!metadata.supports_grant(grant.as_str())).then(|| {
+        format!(
+            "the server does not list {} in grant_types_supported (supported: {})",
+            grant.as_str(),
+            list(&metadata.grant_types_supported)
+        )
+    })
+}
+
 fn choose_grant(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
@@ -79,12 +89,8 @@ fn choose_grant(
     let existing_grant = existing.and_then(|e| e.grant_type.as_deref());
     match (settings.grant, existing_grant) {
         (Some(grant), _) => {
-            if !metadata.supports_grant(grant.as_str()) {
-                return Err(invalid(format!(
-                    "the server does not list {} in grant_types_supported (supported: {})",
-                    grant.as_str(),
-                    list(&metadata.grant_types_supported)
-                )));
+            if let Some(message) = unsupported_grant(grant, metadata) {
+                return Err(invalid(message));
             }
             warn_without_pkce(grant, metadata, warnings);
             Ok(GrantChoice::Write(grant))
@@ -92,16 +98,13 @@ fn choose_grant(
         (None, Some(raw)) => {
             let grant = GrantType::parse(raw).ok_or_else(|| {
                 invalid(format!(
-                    "the grant_type `{}` in the profile is not authorization_code, client_credentials or password. Replace it with --grant",
-                    raw
+                    "the grant_type `{}` in the profile is not one of {}. Replace it with --grant",
+                    raw,
+                    GrantType::ALL.map(GrantType::as_str).join(", ")
                 ))
             })?;
-            if !metadata.supports_grant(grant.as_str()) {
-                warnings.push(format!(
-                    "the server does not list {} in grant_types_supported (supported: {}); the profile keeps it",
-                    grant.as_str(),
-                    list(&metadata.grant_types_supported)
-                ));
+            if let Some(message) = unsupported_grant(grant, metadata) {
+                warnings.push(format!("{}; the profile keeps it", message));
             }
             warn_without_pkce(grant, metadata, warnings);
             Ok(GrantChoice::Keep(grant))
@@ -243,7 +246,7 @@ pub fn plan(
         .filter(|old| *old != settings.auth_server)
     {
         warnings.push(format!(
-            "the profile used the authorization server {}; its client_id and client_secret are kept and will now be sent to {}, and a cached token for this profile stays valid until it expires",
+            "the profile used the authorization server {}; its client_id and client_secret are kept and will now be sent to {}, and aurl will request a new token for this profile",
             old, settings.auth_server
         ));
     }
@@ -576,12 +579,17 @@ mod test {
             Some(&existing_with_grant("authorization_code")),
         );
         assert!(p.warnings.iter().any(|w| w.contains("S256")));
-        let ok = plan_ok(
+    }
+
+    #[test]
+    fn an_inherited_grant_written_as_an_alias_is_accepted_without_warnings() {
+        let p = plan_ok(
             &rerun_settings(),
             &metadata(),
             Some(&existing_with_grant("auth")),
         );
-        assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        assert!(!p.changes.iter().any(|c| c.key == ProfileKey::GrantType));
     }
 
     #[test]

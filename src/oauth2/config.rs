@@ -12,7 +12,6 @@ pub struct OAuth2Config {
     pub default_content_type: Option<String>,
     pub default_user_agent: Option<String>,
     pub default_auth_header_template: Option<String>,
-    pub fingerprint: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +35,12 @@ pub enum GrantType {
 }
 
 impl GrantType {
+    pub const ALL: [GrantType; 3] = [
+        GrantType::AuthorizationCode,
+        GrantType::ClientCredentials,
+        GrantType::Password,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             GrantType::AuthorizationCode => "authorization_code",
@@ -60,25 +65,6 @@ pub struct Endpoints {
     pub authorization: Option<String>,
 }
 
-pub fn fingerprint(data: &ProfileData) -> String {
-    let grant = data
-        .grant_type
-        .as_deref()
-        .and_then(GrantType::parse)
-        .map(GrantType::as_str)
-        .unwrap_or_default();
-    sha256_hex(&[
-        data.auth_server.as_deref().unwrap_or_default(),
-        data.auth_server_token_endpoint
-            .as_deref()
-            .unwrap_or_default(),
-        data.client_id.as_deref().unwrap_or_default(),
-        data.username.as_deref().unwrap_or_default(),
-        grant,
-        data.scopes.as_deref().unwrap_or_default(),
-    ])
-}
-
 pub fn needs_discovery(data: &ProfileData) -> bool {
     let needs_authorization_endpoint = data.grant_type.as_deref().and_then(GrantType::parse)
         == Some(GrantType::AuthorizationCode)
@@ -87,7 +73,31 @@ pub fn needs_discovery(data: &ProfileData) -> bool {
         && (data.auth_server_token_endpoint.is_none() || needs_authorization_endpoint)
 }
 
+impl Grant {
+    pub fn kind(&self) -> GrantType {
+        match self {
+            Grant::Password { .. } => GrantType::Password,
+            Grant::ClientCredentials => GrantType::ClientCredentials,
+            Grant::AuthorizationCode { .. } => GrantType::AuthorizationCode,
+        }
+    }
+}
+
 impl OAuth2Config {
+    pub fn fingerprint(&self) -> String {
+        let username = match &self.grant {
+            Grant::Password { username, .. } => username.as_str(),
+            _ => "",
+        };
+        sha256_hex(&[
+            self.grant.kind().as_str(),
+            username,
+            &self.token_endpoint,
+            &self.client_id,
+            &self.scopes,
+        ])
+    }
+
     pub fn from_profile(
         data: &ProfileData,
         discovered: &Endpoints,
@@ -127,7 +137,6 @@ impl OAuth2Config {
             default_content_type: data.default_content_type.clone(),
             default_user_agent: data.default_user_agent.clone(),
             default_auth_header_template: data.default_auth_header_template.clone(),
-            fingerprint: fingerprint(data),
         })
     }
 }
@@ -279,68 +288,134 @@ mod test {
         assert!(!needs(&both));
     }
 
-    fn fingerprint_with(changes: &[(&str, &str)]) -> String {
-        let mut fields = vec![
-            ("grant_type", "client_credentials"),
-            ("auth_server", "https://idp"),
-            ("client_id", "cid"),
-            ("scopes", "read"),
-        ];
-        for (key, value) in changes {
-            match fields.iter_mut().find(|(k, _)| k == key) {
-                Some(field) => field.1 = value,
-                None => fields.push((key, value)),
-            }
+    fn base() -> OAuth2Config {
+        OAuth2Config {
+            grant: Grant::ClientCredentials,
+            token_endpoint: "https://idp/token".to_string(),
+            client_id: "cid".to_string(),
+            client_secret: None,
+            scopes: "read".to_string(),
+            default_content_type: None,
+            default_user_agent: None,
+            default_auth_header_template: None,
         }
-        let toml: String = fields
-            .iter()
-            .map(|(k, v)| format!("{} = {:?}\n", k, v))
-            .collect();
-        let discovered = Endpoints {
-            token: Some("https://discovered/token".to_string()),
-            authorization: Some("https://discovered/authorize".to_string()),
-        };
-        load(&toml, &discovered).unwrap().fingerprint
+    }
+
+    fn password_grant(username: &str) -> Grant {
+        Grant::Password {
+            username: username.to_string(),
+            password: SecretRef::Literal("p".to_string()),
+        }
     }
 
     #[test]
-    fn the_fingerprint_follows_what_identifies_the_token_and_nothing_else() {
-        let reference = fingerprint_with(&[]);
-        let identity_changes: [&[(&str, &str)]; 5] = [
-            &[("auth_server", "https://other")],
-            &[("auth_server_token_endpoint", "https://own/token")],
-            &[("client_id", "other")],
-            &[("scopes", "read write")],
-            &[
-                ("grant_type", "password"),
-                ("username", "u"),
-                ("password", "p"),
-            ],
+    fn the_fingerprint_follows_what_identifies_the_token() {
+        let reference = base().fingerprint();
+        let changed = [
+            OAuth2Config {
+                token_endpoint: "https://other/token".to_string(),
+                ..base()
+            },
+            OAuth2Config {
+                client_id: "other".to_string(),
+                ..base()
+            },
+            OAuth2Config {
+                scopes: "read write".to_string(),
+                ..base()
+            },
+            OAuth2Config {
+                grant: password_grant("alice"),
+                ..base()
+            },
         ];
-        for changes in identity_changes {
-            assert_ne!(fingerprint_with(changes), reference, "{:?}", changes);
+        for config in &changed {
+            assert_ne!(config.fingerprint(), reference, "{:?}", config);
         }
-
-        let unrelated: [&[(&str, &str)]; 3] = [
-            &[("client_secret", "s3cret")],
-            &[("default_content_type", "application/json")],
-            &[("redirect", "http://localhost/cb")],
-        ];
-        for changes in unrelated {
-            assert_eq!(fingerprint_with(changes), reference, "{:?}", changes);
-        }
-        assert_eq!(fingerprint_with(&[("grant_type", "client")]), reference);
     }
 
     #[test]
     fn the_password_grants_user_is_part_of_the_fingerprint() {
-        let with_user = |user: &'static str| {
-            fingerprint_with(&[
-                ("grant_type", "password"),
-                ("username", user),
-                ("password", "p"),
-            ])
+        let with_user = |user: &str| {
+            OAuth2Config {
+                grant: password_grant(user),
+                ..base()
+            }
+            .fingerprint()
         };
         assert_ne!(with_user("alice"), with_user("bob"));
+        assert_eq!(with_user("alice"), with_user("alice"));
+    }
+
+    #[test]
+    fn the_fingerprint_ignores_what_does_not_identify_the_token() {
+        let reference = base().fingerprint();
+        let unrelated = [
+            OAuth2Config {
+                client_secret: Some(SecretRef::Literal("s3cret".to_string())),
+                ..base()
+            },
+            OAuth2Config {
+                default_content_type: Some("application/json".to_string()),
+                default_user_agent: Some("agent".to_string()),
+                default_auth_header_template: Some("x=$token".to_string()),
+                ..base()
+            },
+        ];
+        for config in &unrelated {
+            assert_eq!(config.fingerprint(), reference, "{:?}", config);
+        }
+        let with_redirect = |redirect: &str| {
+            OAuth2Config {
+                grant: Grant::AuthorizationCode {
+                    auth_endpoint: "https://idp/authorize".to_string(),
+                    redirect: redirect.to_string(),
+                },
+                ..base()
+            }
+            .fingerprint()
+        };
+        assert_eq!(
+            with_redirect("http://localhost:1/cb"),
+            with_redirect("http://localhost:2/cb")
+        );
+    }
+
+    #[test]
+    fn an_explicit_token_endpoint_and_the_same_one_from_metadata_give_the_same_fingerprint() {
+        let common = "grant_type = \"client\"\nclient_id = \"cid\"\nscopes = \"read\"";
+        let explicit = load(
+            &format!(
+                "{}\nauth_server_token_endpoint = \"https://idp/token\"",
+                common
+            ),
+            &none(),
+        )
+        .unwrap();
+        let discovered = load(
+            &format!("{}\nauth_server = \"https://idp\"", common),
+            &Endpoints {
+                token: Some("https://idp/token".to_string()),
+                authorization: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(explicit.fingerprint(), discovered.fingerprint());
+    }
+
+    #[test]
+    fn grant_aliases_give_the_same_fingerprint() {
+        let with_grant = |grant: &str| {
+            load(
+                &format!(
+                    "grant_type = \"{}\"\nclient_id = \"cid\"\nscopes = \"read\"\nauth_server_token_endpoint = \"https://idp/token\"",
+                    grant
+                ),
+                &none(),
+            )
+            .unwrap()
+            .fingerprint()
+        };
+        assert_eq!(with_grant("client"), with_grant("client_credentials"));
     }
 }

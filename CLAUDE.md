@@ -61,6 +61,7 @@ src/
 ├── paths.rs          # Where files live: config (profiles) and state (tokens, metadata cache). XDG, `AURL_CONFIG_DIR` / `AURL_STATE_DIR`; pure and injectable
 ├── fsutil.rs         # `write_private_atomic` (temp file + rename) and `create_private_new` (fails if the file exists, even under concurrent runs; best-effort on filesystems without hard links); both mode 0600
 ├── profile.rs        # `ProfileStore`: one TOML file per profile; typed reads (`ProfileData`) and key-level updates that keep comments (`toml_edit`)
+├── digest.rs         # `sha256_hex`: hex SHA-256 of NUL-separated parts (token fingerprint; metadata cache file names, where a single part is the plain SHA-256)
 ├── error_chain.rs    # `with_causes`: error text including its causes (reqwest's Display omits them); shared by request, oauth2 and discovery
 ├── secret.rs         # `SecretRef` (literal or `{ env = "NAME" }`) and the redacting `Secret`; resolved only when a token is requested
 ├── discovery.rs      # RFC 8414 / OIDC metadata: candidate URLs, fetch, validation. Standalone (no oauth2/profile dependency) so MCP authorization checks can reuse it
@@ -98,7 +99,7 @@ src/
 - A profile stores `auth_server` (the issuer) instead of endpoints; endpoints come from the cached metadata (fetched on a cache miss). Explicit `auth_server_*_endpoint` keys win. `aurl init` re-run on an existing profile changes only the keys you pass (`ProfileStore::update` keeps comments and untouched keys)
 - Secrets (`client_secret`, `password`) are `SecretRef`s resolved just before a token request, never at profile load, so a valid cached token needs no secret. Resolved values use `Secret`, whose `Debug` is redacted. New sources (external commands, keychain) are added as new `SecretRef` variants with the same table syntax (#105)
 - Request modifiers implement `RequestModifier::apply(self, RequestBuilder)` and hold only their own data (no `Opts`/`OAuth2Config`)
-- OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). The file also holds a fingerprint of the profile (`oauth2::config::fingerprint`: auth_server, explicit token endpoint, client_id, username, grant, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
+- OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). The file also holds a fingerprint of the resolved configuration (`OAuth2Config::fingerprint`: grant, username for the password grant, token endpoint, client_id, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
 - Expired tokens are automatically refreshed; 401 responses invalidate the cache
 - Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 22 HTTP >= 400). Do not use `unwrap()`/`expect()` outside tests
 

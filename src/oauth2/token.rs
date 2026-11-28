@@ -52,7 +52,6 @@ impl Display for CacheError {
 
 #[derive(Deserialize)]
 struct StoredToken {
-    #[serde(default)]
     fingerprint: Option<String>,
     #[serde(flatten)]
     token: AccessToken,

@@ -105,7 +105,7 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 
 ### Token cache
 
-aurl keeps the access token of each profile and reuses it until it expires. The token is reused only while the profile's `auth_server`, `auth_server_token_endpoint`, `client_id`, `username`, `grant_type` (aliases are treated as the same value) and `scopes` stay the same. If you change one of them, for example by running `aurl init --client-id ...`, aurl requests a new token. Changing the client secret, the redirect URL or the default headers does not. Token files made by earlier versions have no such mark and are ignored.
+aurl keeps the access token of each profile and reuses it until it expires. The token is reused only while the token endpoint, `client_id`, `username` (for the `password` grant), `grant_type` (aliases are treated as the same value) and `scopes` stay the same. The token endpoint counts as the one aurl really uses, so an explicit `auth_server_token_endpoint` and the same URL taken from the metadata are the same. If you change one of them, for example by running `aurl init --client-id ...` or `aurl init --auth-server ...` for a different server, aurl requests a new token. Changing the client secret, the redirect URL or the default headers does not. Token files made by earlier versions have no such mark and are ignored.
 
 ### Secrets
 

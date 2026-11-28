@@ -56,6 +56,10 @@ impl OAuth2Config {
     }
 
     fn token_request(&self, http: &Client, client_secret: Option<&Secret>) -> RequestBuilder {
+        assert!(
+            self.token_endpoint.scheme() == "https",
+            "oauth2 token_endpoint must use https"
+        );
         http.post(&self.token_endpoint)
             .basic_auth(&self.client_id, client_secret.map(Secret::expose))
             .header(

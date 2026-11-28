@@ -12,6 +12,7 @@ mod options;
 mod output;
 mod profile;
 mod request;
+mod settings;
 mod version;
 
 #[tokio::main]
@@ -25,6 +26,10 @@ async fn main() {
         }
         Err(AppError::ProfileNotFound(profile)) => {
             error!("Profile not found: {}", profile);
+            exit(1);
+        }
+        Err(AppError::InvalidOption(e)) => {
+            error!("Invalid option: {}", e);
             exit(1);
         }
         Err(AppError::InvalidConfig(e)) => {

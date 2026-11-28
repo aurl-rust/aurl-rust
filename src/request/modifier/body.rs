@@ -1,29 +1,15 @@
 use reqwest::RequestBuilder;
 
-use super::RequestError;
 use super::RequestModifier;
-use crate::oauth2::OAuth2Config;
-use crate::options::Opts;
-pub struct Body {}
+use crate::request::RequestError;
 
-impl Body {
-    pub fn new() -> Body {
-        Body {}
-    }
-}
+pub struct Body(pub Option<String>);
 
 impl RequestModifier for Body {
-    fn modify(
-        self,
-        request: RequestBuilder,
-        opts: &Opts,
-        _oauth2: &OAuth2Config,
-    ) -> Result<RequestBuilder, RequestError> {
-        if let Some(b) = &opts.data {
-            let body = b.clone();
-            Ok(request.body(body))
-        } else {
-            Ok(request)
-        }
+    fn apply(self, request: RequestBuilder) -> Result<RequestBuilder, RequestError> {
+        Ok(match self.0 {
+            Some(body) => request.body(body),
+            None => request,
+        })
     }
 }

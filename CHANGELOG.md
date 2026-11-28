@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Validate options (headers, auth header template) before requesting an access token
 - Fix `-H` consuming the following URL argument
 - Fix `--auth-header-template` being ignored (it now overrides `default_auth_header_template`)
 - Fix 401 responses never triggering a token refresh and retry

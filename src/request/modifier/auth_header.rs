@@ -1,95 +1,106 @@
-use crate::oauth2::AccessToken;
+use std::str::FromStr;
+
 use log::debug;
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::RequestBuilder;
 
 use super::RequestModifier;
-use crate::oauth2::OAuth2Config;
-use crate::options::Opts;
 use crate::request::RequestError;
-use std::str::FromStr;
 
-pub struct CustomAuthHeader {
-    token: AccessToken,
+/// 認証ヘッダーのテンプレート（"NAME=VALUE"。VALUE の `$token` をアクセストークンに置き換える）
+#[derive(Debug, Clone)]
+pub struct AuthHeaderTemplate {
+    name: HeaderName,
+    value: String,
 }
 
-impl CustomAuthHeader {
-    pub fn from(token: AccessToken) -> CustomAuthHeader {
-        CustomAuthHeader { token }
+impl AuthHeaderTemplate {
+    pub fn parse(template: &str) -> Result<AuthHeaderTemplate, String> {
+        let (name, value) = template
+            .split_once('=')
+            .ok_or_else(|| format!("must be NAME=VALUE: {}", template))?;
+        if !value.contains("$token") {
+            return Err(format!("no '$token' placeholder: {}", template));
+        }
+        let name = HeaderName::from_str(name.trim()).map_err(|e| format!("{}: {}", name, e))?;
+        Ok(AuthHeaderTemplate {
+            name,
+            value: value.trim().to_string(),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn name(&self) -> &HeaderName {
+        &self.name
+    }
+
+    fn render(&self, access_token: &str) -> Result<HeaderValue, RequestError> {
+        let mut value = HeaderValue::from_str(&self.value.replace("$token", access_token))
+            .map_err(|e| RequestError::InvalidHeader(format!("auth header value: {}", e)))?;
+        value.set_sensitive(true);
+        Ok(value)
     }
 }
 
-impl RequestModifier for CustomAuthHeader {
-    fn modify(
-        self,
-        request: RequestBuilder,
-        opts: &Opts,
-        oauth2: &OAuth2Config,
-    ) -> Result<reqwest::RequestBuilder, RequestError> {
-        // CLI の --auth-header-template がプロファイルの default_auth_header_template より優先
-        let template = opts
-            .auth_header_template
-            .as_deref()
-            .or(oauth2.default_auth_header_template.as_deref());
-        match template {
+pub struct AuthHeader {
+    pub access_token: String,
+    pub template: Option<AuthHeaderTemplate>,
+}
+
+impl RequestModifier for AuthHeader {
+    fn apply(self, request: RequestBuilder) -> Result<RequestBuilder, RequestError> {
+        match self.template {
             Some(template) => {
-                debug!("use custom auth header template({})", template);
-                let (name, value) = custom_header(template, &self.token.access_token)?;
-                Ok(request.header(name, value))
+                debug!("use custom auth header ({})", template.name);
+                let value = template.render(&self.access_token)?;
+                Ok(request.header(template.name, value))
             }
-            None => Ok(request.bearer_auth(self.token.access_token)),
+            None => Ok(request.bearer_auth(self.access_token)),
         }
     }
-}
-
-// "NAME=VALUE" 形式のテンプレートの $token をアクセストークンに置き換えてヘッダーを作る
-fn custom_header(
-    template: &str,
-    access_token: &str,
-) -> Result<(HeaderName, HeaderValue), RequestError> {
-    let (name, value) = template.split_once('=').ok_or_else(|| {
-        RequestError::InvalidHeader(format!(
-            "auth header template must be NAME=VALUE: {}",
-            template
-        ))
-    })?;
-    if !value.contains("$token") {
-        return Err(RequestError::InvalidHeader(format!(
-            "auth header template has no '$token' placeholder: {}",
-            template
-        )));
-    }
-    let name = HeaderName::from_str(name.trim())
-        .map_err(|e| RequestError::InvalidHeader(format!("{}: {}", name, e)))?;
-    let mut value = HeaderValue::from_str(&value.trim().replace("$token", access_token))
-        .map_err(|e| RequestError::InvalidHeader(format!("auth header value: {}", e)))?;
-    value.set_sensitive(true);
-    Ok((name, value))
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use reqwest::Client;
+
+    fn apply(modifier: AuthHeader) -> reqwest::Request {
+        let req = Client::new().get("https://example.com");
+        modifier.apply(req).unwrap().build().unwrap()
+    }
 
     #[test]
-    fn replaces_token_placeholder() {
-        let (name, value) = custom_header("X-Custom-Auth=Token $token", "abc").unwrap();
-        assert_eq!(name.as_str(), "x-custom-auth");
-        assert_eq!(value.to_str().unwrap(), "Token abc");
+    fn bearer_without_template() {
+        let req = apply(AuthHeader {
+            access_token: "abc".to_string(),
+            template: None,
+        });
+        assert_eq!(req.headers()["authorization"], "Bearer abc");
+    }
+
+    #[test]
+    fn template_replaces_token_placeholder() {
+        let req = apply(AuthHeader {
+            access_token: "abc".to_string(),
+            template: Some(AuthHeaderTemplate::parse("X-Custom-Auth=Token $token").unwrap()),
+        });
+        assert_eq!(req.headers()["x-custom-auth"], "Token abc");
+        assert!(req.headers().get("authorization").is_none());
     }
 
     #[test]
     fn rejects_template_without_separator() {
-        assert!(custom_header("X-Custom-Auth", "abc").is_err());
+        assert!(AuthHeaderTemplate::parse("X-Custom-Auth").is_err());
     }
 
     #[test]
     fn rejects_template_without_placeholder() {
-        assert!(custom_header("X-Custom-Auth=abc", "abc").is_err());
+        assert!(AuthHeaderTemplate::parse("X-Custom-Auth=abc").is_err());
     }
 
     #[test]
     fn rejects_invalid_header_name() {
-        assert!(custom_header("bad name=$token", "abc").is_err());
+        assert!(AuthHeaderTemplate::parse("bad name=$token").is_err());
     }
 }

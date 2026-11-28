@@ -8,8 +8,13 @@ use crate::request::modifier::{RequestModifier, auth_header, body, headers, time
 use crate::request::response::{Response, TokenSource, describe};
 use crate::settings::Settings;
 
+pub struct Clients {
+    pub internal: Client,
+    pub api: Client,
+}
+
 pub struct Dispatcher {
-    pub client: Client,
+    pub clients: Clients,
     pub cache: TokenCache,
 }
 
@@ -30,7 +35,11 @@ impl Dispatcher {
                 }
                 None => {
                     let issued = oauth2
-                        .get_access_token(&self.client, spec.timeout, settings.auth.callback_port)
+                        .get_access_token(
+                            &self.clients.internal,
+                            spec.timeout,
+                            settings.auth.callback_port,
+                        )
                         .await
                         .map_err(RequestError::OAuth)?;
                     (issued, TokenSource::Issued)
@@ -42,7 +51,10 @@ impl Dispatcher {
                 .save(&settings.profile, &fingerprint, &mut token)
                 .unwrap_or_else(|err| warn!("can not save cache. {}", err));
 
-            let mut req = self.client.request(spec.method.clone(), spec.url.clone());
+            let mut req = self
+                .clients
+                .api
+                .request(spec.method.clone(), spec.url.clone());
             req = headers(spec.headers.clone()).apply(req)?;
             req = auth_header(token.access_token, settings.auth.header_template.clone())
                 .apply(req)?;
@@ -86,7 +98,7 @@ mod test {
     use crate::oauth2::Grant;
     use crate::options::Opts;
     use crate::secret::SecretRef;
-    use crate::test_support::{TempDir, bind, client, serve};
+    use crate::test_support::{TempDir, bind, clients, serve};
     use clap::Parser;
     use std::time::SystemTime;
 
@@ -117,7 +129,7 @@ mod test {
         );
         let dir = TempDir::new("dispatcher-fingerprint");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let token_requests = || {
@@ -158,7 +170,7 @@ mod test {
         );
         let dir = TempDir::new(name);
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let config = config(&format!("{}/token", base), "client-a");
@@ -252,7 +264,7 @@ mod test {
         )
         .unwrap();
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let opts = Opts::try_parse_from(["aurl", "-p", "dev", &format!("{}/api", base)]).unwrap();
@@ -291,7 +303,7 @@ mod secret_resolution {
     use crate::oauth2::{AccessTokenError, Grant};
     use crate::options::Opts;
     use crate::secret::SecretRef;
-    use crate::test_support::{ReceivedRequests, TempDir, bind, client, serve};
+    use crate::test_support::{ReceivedRequests, TempDir, bind, clients, serve};
     use clap::Parser;
 
     const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
@@ -341,7 +353,7 @@ mod secret_resolution {
         );
         let dir = TempDir::new("secret-resolution");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
 
@@ -375,7 +387,7 @@ mod non_interactive {
     use crate::oauth2::{AccessTokenError, Grant};
     use crate::options::Opts;
     use crate::secret::SecretRef;
-    use crate::test_support::{TempDir, bind, client, serve};
+    use crate::test_support::{TempDir, bind, clients, serve};
     use clap::Parser;
     use std::time::Duration;
 
@@ -423,7 +435,7 @@ mod non_interactive {
         let received = serve(listener, vec![("/api".into(), 200, "{}".into())]);
         let dir = TempDir::new("non-interactive-browser");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let config = config(browser_grant(&base), &base);
@@ -453,7 +465,7 @@ mod non_interactive {
         );
         let dir = TempDir::new("non-interactive-machine");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let config = config(Grant::ClientCredentials, &base);
@@ -475,7 +487,7 @@ mod token_source {
     use crate::options::Opts;
     use crate::request::response::TokenSource;
     use crate::secret::SecretRef;
-    use crate::test_support::{TempDir, bind, client, serve};
+    use crate::test_support::{TempDir, bind, clients, serve};
     use clap::Parser;
 
     const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
@@ -523,7 +535,7 @@ mod token_source {
         );
         let dir = TempDir::new("token-source");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let config = config(&base);

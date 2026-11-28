@@ -2,7 +2,7 @@ use std::fmt::Display;
 use std::time::{Duration, Instant};
 
 use log::{debug, warn};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, ClientBuilder, StatusCode};
 
 use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, discover, validate};
@@ -14,7 +14,7 @@ use crate::options::{Command, InitOpts, Opts};
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
 use crate::report::{self, Format};
-use crate::request::{Dispatcher, RequestError, Response, same_origin_redirect_policy};
+use crate::request::{Clients, Dispatcher, RequestError, Response, same_origin_redirect_policy};
 use crate::settings::{InitSettings, Settings, SettingsError};
 
 #[derive(Debug)]
@@ -84,9 +84,16 @@ pub async fn execute(command: Command) -> Result<Outcome, AppError> {
     }
 }
 
-fn http_client() -> Result<Client, AppError> {
-    Client::builder()
-        .redirect(same_origin_redirect_policy())
+fn internal_client_builder() -> ClientBuilder {
+    Client::builder().redirect(same_origin_redirect_policy())
+}
+
+fn api_client_builder() -> ClientBuilder {
+    Client::builder().redirect(same_origin_redirect_policy())
+}
+
+fn build_client(builder: ClientBuilder) -> Result<Client, AppError> {
+    builder
         .build()
         .map_err(|e| AppError::RequestError(e.into()))
 }
@@ -95,7 +102,7 @@ async fn execute_init(opts: InitOpts) -> Result<Outcome, AppError> {
     debug!("{:?}", opts);
     let settings = InitSettings::resolve(opts).map_err(AppError::InvalidOption)?;
     let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
-    let client = http_client()?;
+    let client = build_client(internal_client_builder())?;
     let profiles = ProfileStore::new(paths.profiles_dir());
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let stores = Stores {
@@ -198,7 +205,7 @@ async fn send_refreshing_stale_endpoint(
     );
     let endpoints = match discover_and_cache(
         auth_server,
-        &dispatcher.client,
+        &dispatcher.clients.internal,
         refresh.store,
         refresh.timeout,
     )
@@ -231,21 +238,30 @@ fn worth_retrying(failed: &OAuth2Config, refreshed: &OAuth2Config) -> bool {
 
 async fn execute_request(opts: Opts) -> Result<Outcome, AppError> {
     let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
-    run_request(opts, &paths, http_client()?).await
+    let clients = Clients {
+        internal: build_client(internal_client_builder())?,
+        api: build_client(api_client_builder())?,
+    };
+    run_request(opts, &paths, clients).await
 }
 
-async fn run_request(opts: Opts, paths: &ConfigPaths, client: Client) -> Result<Outcome, AppError> {
+async fn run_request(
+    opts: Opts,
+    paths: &ConfigPaths,
+    clients: Clients,
+) -> Result<Outcome, AppError> {
     debug!("{:?}", opts);
     let data = ProfileStore::new(paths.profiles_dir())
         .require(&opts.profile)
         .map_err(AppError::Profile)?;
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let timeout = Duration::from_secs(opts.timeout);
-    let (endpoints, origin) = endpoints_for(&data, &client, &auth_servers, timeout).await?;
+    let (endpoints, origin) =
+        endpoints_for(&data, &clients.internal, &auth_servers, timeout).await?;
     let config = OAuth2Config::from_profile(&data, &endpoints).map_err(AppError::Config)?;
     let settings = Settings::resolve(opts, &config).map_err(AppError::InvalidOption)?;
     let cache = TokenCache::new(paths.token_dir());
-    let dispatcher = Dispatcher { client, cache };
+    let dispatcher = Dispatcher { clients, cache };
     let refresh = Refresh {
         data: &data,
         origin,
@@ -338,6 +354,13 @@ mod test {
     }
 
     const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn clients() -> Clients {
+        Clients {
+            internal: build_client(internal_client_builder().no_proxy()).unwrap(),
+            api: build_client(api_client_builder().no_proxy()).unwrap(),
+        }
+    }
 
     #[tokio::test]
     async fn endpoints_come_from_the_cache_without_any_request() {
@@ -444,6 +467,7 @@ mod test {
     use crate::profile::{Change, ProfileKey};
     use crate::secret::SecretRef;
     use crate::test_support::ReceivedRequests;
+    use crate::test_support::{Reply, serve_with};
     use clap::Parser;
 
     const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":60}"#;
@@ -519,7 +543,9 @@ mod test {
         let (paths, _dir) = profile_in("refresh-connect", &base, vec![]);
         cache_token_endpoint(&paths, &base, "http://127.0.0.1:9/token");
 
-        let outcome = run_request(request(&base), &paths, client()).await.unwrap();
+        let outcome = run_request(request(&base), &paths, clients())
+            .await
+            .unwrap();
 
         assert_eq!(outcome.body, r#"{"ok":true}"#);
         assert_eq!(discovery_requests(&received), 1);
@@ -536,7 +562,9 @@ mod test {
         let (paths, _dir) = profile_in("refresh-404", &base, vec![]);
         cache_token_endpoint(&paths, &base, &format!("{}/moved-away", base));
 
-        let outcome = run_request(request(&base), &paths, client()).await.unwrap();
+        let outcome = run_request(request(&base), &paths, clients())
+            .await
+            .unwrap();
 
         assert_eq!(outcome.status, Some(StatusCode::OK));
         assert_eq!(discovery_requests(&received), 1);
@@ -549,7 +577,7 @@ mod test {
         let (paths, _dir) = profile_in("no-refresh-401", &base, vec![]);
         cache_token_endpoint(&paths, &base, &format!("{}/token", base));
 
-        let result = run_request(request(&base), &paths, client()).await;
+        let result = run_request(request(&base), &paths, clients()).await;
 
         assert!(
             matches!(result, Err(AppError::RequestError(_))),
@@ -572,7 +600,7 @@ mod test {
             )],
         );
 
-        let result = run_request(request(&base), &paths, client()).await;
+        let result = run_request(request(&base), &paths, clients()).await;
 
         assert!(
             matches!(result, Err(AppError::RequestError(_))),
@@ -588,7 +616,7 @@ mod test {
         let received = serve(listener, routes(&base, 404, true));
         let (paths, _dir) = profile_in("no-refresh-fresh", &base, vec![]);
 
-        let result = run_request(request(&base), &paths, client()).await;
+        let result = run_request(request(&base), &paths, clients()).await;
 
         assert!(
             matches!(result, Err(AppError::RequestError(_))),
@@ -651,12 +679,138 @@ mod test {
         let (paths, _dir) = profile_in("refresh-fails", &base, vec![]);
         cache_token_endpoint(&paths, &base, "http://127.0.0.1:9/token");
 
-        let result = run_request(request(&base), &paths, client()).await;
+        let result = run_request(request(&base), &paths, clients()).await;
 
         assert!(
             matches!(result, Err(AppError::RequestError(RequestError::OAuth(_)))),
             "{:?}",
             result
         );
+    }
+
+    fn count(received: &ReceivedRequests, prefix: &str) -> usize {
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with(prefix))
+            .count()
+    }
+
+    fn other_origin() -> (ReceivedRequests, String) {
+        let (listener, base) = bind();
+        let received = serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
+        (received, base.replace("127.0.0.1", "localhost"))
+    }
+
+    #[tokio::test]
+    async fn the_token_endpoint_is_not_followed_to_another_origin() {
+        for status in [301, 302, 303, 307, 308] {
+            let (elsewhere, other) = other_origin();
+            let (listener, base) = bind();
+            let location = format!("{}/token", other);
+            let received = serve_with(listener, move |_| Reply::redirect(status, &location));
+            let (paths, _dir) = profile_in("token-redirect-away", &base, vec![]);
+            cache_token_endpoint(&paths, &base, &format!("{}/token", base));
+            let clients = Clients {
+                api: client(),
+                ..clients()
+            };
+
+            let result = run_request(request(&base), &paths, clients).await;
+
+            assert!(
+                matches!(result, Err(AppError::RequestError(RequestError::OAuth(_)))),
+                "{}: {:?}",
+                status,
+                result
+            );
+            assert_eq!(count(&received, "POST /token"), 1, "{}", status);
+            assert!(received.lock().unwrap()[0].contains("authorization: Basic "));
+            assert!(elsewhere.lock().unwrap().is_empty(), "{}", status);
+            client()
+                .get(format!("{}/token", other))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(elsewhere.lock().unwrap().len(), 1, "{}", status);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_token_endpoint_is_followed_within_its_origin() {
+        let (listener, base) = bind();
+        let received = serve_with(listener, |request| match request {
+            r if r.starts_with("POST /token ") => Reply::redirect(307, "/moved"),
+            r if r.starts_with("POST /moved ") => Reply::ok(TOKEN),
+            _ => Reply::ok("{}"),
+        });
+        let (paths, _dir) = profile_in("token-redirect-within", &base, vec![]);
+        cache_token_endpoint(&paths, &base, &format!("{}/token", base));
+
+        let outcome = run_request(request(&base), &paths, clients())
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.status, Some(StatusCode::OK));
+        assert_eq!(count(&received, "POST /moved"), 1);
+    }
+
+    async fn call_api(
+        name: &str,
+        args: &[&str],
+        answer: impl Fn(&str) -> Reply + Send + 'static,
+    ) -> (Outcome, ReceivedRequests) {
+        let (listener, base) = bind();
+        let received = serve_with(listener, move |r| match r {
+            r if r.starts_with("POST /token ") => Reply::ok(TOKEN),
+            r => answer(r),
+        });
+        let (paths, _dir) = profile_in(name, &base, vec![]);
+        cache_token_endpoint(&paths, &base, &format!("{}/token", base));
+        let url = format!("{}/api", base);
+        let command = ["aurl", "-p", "dev", "--timeout", "5"];
+        let opts = Opts::try_parse_from(command.iter().chain(args).copied().chain([url.as_str()]))
+            .unwrap();
+        let outcome = run_request(opts, &paths, clients()).await.unwrap();
+        (outcome, received)
+    }
+
+    #[tokio::test]
+    async fn an_api_redirect_to_another_origin_is_returned_to_the_user() {
+        let (elsewhere, other) = other_origin();
+        let location = format!("{}/token", other);
+
+        let (outcome, _) = call_api("api-redirect-away", &[], move |_| {
+            Reply::redirect(302, &location)
+        })
+        .await;
+
+        assert_eq!(outcome.status, Some(StatusCode::FOUND));
+        assert!(elsewhere.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_api_redirect_back_to_the_requested_url_is_followed() {
+        let (outcome, received) = call_api("api-redirect-back", &["-X", "POST"], |r| {
+            if r.starts_with("POST /api ") {
+                Reply::redirect(303, "/api")
+            } else {
+                Reply::ok("done")
+            }
+        })
+        .await;
+
+        assert_eq!(outcome.body, "done");
+        assert_eq!(count(&received, "GET /api "), 1);
+    }
+
+    #[tokio::test]
+    async fn api_redirects_stop_after_five() {
+        let (outcome, received) =
+            call_api("api-redirect-limit", &[], |_| Reply::redirect(302, "/api")).await;
+
+        assert_eq!(outcome.status, Some(StatusCode::FOUND));
+        assert_eq!(count(&received, "GET /api "), 6);
     }
 }

@@ -89,6 +89,8 @@ PR 作成
 - Copilot に手動で再レビューさせたいときは `gh pr edit <番号> --add-reviewer @copilot`。
 
 ## 運用開始後に確認すること
-- Copilot のレビューで Review Address が起動するか。起動しない場合は、ワークフローの `if:` と `allowed_bots` の Copilot のログイン名を実際の表記に合わせます（ログイン名は公式ドキュメントで確認できませんでした）。
+- Copilot のレビューで Review Address が起動するか。Copilot のレビュー投稿者は `copilot-pull-request-reviewer[bot]`（#72 で確認）で、判定は「copilot」を含むかで行っています。
+- Copilot の利用枠が足りないと、「Copilot was unable to review this pull request ...」というレビューだけが投稿されます。
+  Review Threads はこれをレビュー済みと数えないため、その PR はマージされません。手動依頼の費用は依頼した人に、自動レビューの費用は PR 作成者（Bot の PR は Organization）に付きます。
 - Dependabot の PR にレビューが付かない場合は、5 の従量課金の設定を確認します。付かない間は Review Threads が失敗したままで、マージはされません。
 - Dependabot の PR が承認待ちで止まる場合は、Copilot のレビューの総評（承認判断）を確認します。6 の Organization 側の許可が漏れていることもあります。

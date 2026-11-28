@@ -156,11 +156,11 @@ Supported `grant_type` values: `authorization_code` (or `auth`), `password`, `cl
 
 GitHub Actions runs on every push (`.github/workflows/test.yml`):
 1. `cargo fmt --check` — format check (fails on unformatted code)
-2. `cargo clippy -- -D warnings` — lint with warnings as errors
-3. `cargo test --verbose` — run all tests
+2. `cargo clippy --target <target> -- -D warnings` — lint with warnings as errors
+3. `cargo build --target <target>` and `cargo test --verbose --target <target>` — build and run all tests
 4. `kani` job (ubuntu) — `cargo kani` proves the harnesses in `src/**/verification`
 
-Targets tested: `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-gnu`.
+Targets of the `build` jobs: `x86_64-apple-darwin`, `aarch64-apple-darwin` (both on macOS arm64) and `x86_64-pc-windows-gnu`. The Windows target is cross-compiled on ubuntu like the release: its tests are compiled but not run, and the same job runs clippy and the tests on the Linux host (the only Linux coverage). The cross toolchain setup must stay the same as in `release.yml`.
 
 Branching: `main` is the only integration branch (the default branch). Always open PRs against `main` and check a PR's base branch before merging or labeling it. `dev` is no longer used.
 

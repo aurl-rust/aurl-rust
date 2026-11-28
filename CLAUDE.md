@@ -157,7 +157,13 @@ Branching: `main` is the only integration branch (the default branch). Always op
 
 CodeQL (`.github/workflows/codeql.yml`) analyzes `actions` and `rust` on pushes to `main`, weekly, and on manual dispatch. It does not run on pull requests, so check the code scanning alerts after merging.
 
-`main` requires the `build` jobs, `msrv` and `kani` to pass, and no approval (`.github/rulesets/main.json`). No workflow reviews or approves pull requests. To merge a pull request when those checks pass, enable auto-merge on it (`gh pr merge --auto --merge <PR>`); without that it stays open. `test.yml` runs on `push`, so a pull request from a fork gets no checks. When you respond to a review comment, reply with what you fixed (with the commit SHA) or why you are declining before resolving the thread.
+`main` requires the `build` jobs, `msrv` and `kani` to pass, and no approval (`.github/rulesets/main.json`). No workflow reviews or approves pull requests. `auto-merge.yml` enables auto-merge on every pull request from this repository against `main`, so it is merged as soon as those checks pass, unless it is a draft or has the `needs-human` label. A major Dependabot update gets that label when it is opened. Removing the label enables auto-merge again.
+
+- When you open a pull request, pass `--label needs-human` to `gh pr create` if a person has to look before it is merged: the user asked to review it, it changes `.github/`, `.claude/` or the merge rules, it breaks compatibility, it leaves a decision open, or something it needs is unverified. Adding the label later can be too late, because the checks run on push and may already have passed.
+- Never remove `needs-human`; a person does that.
+- Reply to a review comment with what you fixed (with the commit SHA) or why you are declining before resolving the thread.
+- `auto-merge.yml` uses the `AUTO_MERGE_TOKEN` secret, a fine-grained token for this repository with read and write access to contents, pull requests and workflows. Without it the job fails and nothing is auto-merged. `GITHUB_TOKEN` is not used for merging because such a merge starts no workflows on `main`.
+- `test.yml` runs on `push`, so a pull request from a fork gets no checks, and `auto-merge.yml` skips it.
 
 Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, builds release binaries for `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`, and publishes a (non-draft) GitHub release with generated release notes.
 
@@ -165,7 +171,7 @@ Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, 
 
 The toolchain is pinned in `rust-toolchain.toml` (currently `1.100.1`, with `rustfmt` and `clippy`); rustup installs it automatically (`rustup toolchain install` if missing). The crate uses edition 2024 and declares `rust-version = "1.88"` in `Cargo.toml` — the oldest Rust the dependencies build with, verified by the `msrv` CI job (`cargo +<rust-version> check --locked`).
 
-Dependabot (`.github/dependabot.yml`) opens weekly PRs for Cargo dependencies, GitHub Actions and the Rust toolchain. Enable auto-merge on the ones to take. If a dependency update needs a newer Rust, `msrv` fails — raise `rust-version`. If a new Rust release adds lints, fix them in that PR.
+Dependabot (`.github/dependabot.yml`) opens weekly PRs for Cargo dependencies, GitHub Actions and the Rust toolchain. Patch and minor updates are merged automatically; major ones wait for a person. If a dependency update needs a newer Rust, `msrv` fails — raise `rust-version`. If a new Rust release adds lints, fix them in that PR.
 
 ## Claude Code Harness
 

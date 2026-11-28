@@ -1,0 +1,59 @@
+name: Auto-merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      PR_URL: ${{ github.event.pull_request.html_url }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch Dependabot metadata
+        id: dependabot
+        if: github.event.action == 'opened' && github.event.pull_request.user.login == 'dependabot[bot]'
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Hold major updates for a human
+        if: steps.dependabot.outputs.update-type == 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
+        run: gh pr edit "$PR_URL" --add-label needs-human
+
+      # A merge made with GITHUB_TOKEN starts no push workflows on main:
+      # https://docs.github.com/actions/security-for-github-actions/security-guides/automatic-token-authentication
+      - name: Match auto-merge to the pull request state
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::シークレット AUTO_MERGE_TOKEN が登録されていません"
+            exit 1
+          fi
+          pr=$(gh pr view "$PR_URL" --json state,isDraft,labels,autoMergeRequest)
+          wanted=$(jq '.state == "OPEN" and (.isDraft | not) and ([.labels[].name] | index("needs-human") == null)' <<< "$pr")
+          enabled=$(jq '.autoMergeRequest != null' <<< "$pr")
+          if [ "$wanted" = true ] && [ "$enabled" = false ]; then
+            required=$(gh api "repos/$REPO/rules/branches/main" --jq '[.[] | select(.type == "required_status_checks")] | length')
+            if [ "$required" -eq 0 ]; then
+              echo "::error::main に必須チェックがないため、自動マージを予約しません（予約すると即座にマージされます）"
+              exit 1
+            fi
+            gh pr merge --auto --merge "$PR_URL"
+          elif [ "$wanted" = false ] && [ "$enabled" = true ]; then
+            gh pr merge --disable-auto "$PR_URL"
+          fi

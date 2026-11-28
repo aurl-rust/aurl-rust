@@ -77,7 +77,7 @@ src/
 ├── logger.rs         # Configures log4rs with debug/info verbosity levels
 ├── version.rs        # Version info
 ├── output.rs         # Generates curl command snippets
-├── report.rs         # `--json` output: `Format`, and the JSON for a response, a curl snippet and an error (`error.code`, `next`)
+├── report.rs         # `--json` output: `Format`, and the JSON for a response, a curl snippet (both with `token`: `cache` or `issued`) and an error (`error.code`, `next`)
 ├── test_support.rs   # (tests only) local mock HTTP server that records requests, a proxy-free client, and `TempDir` (removed on drop)
 └── request/
     ├── mod.rs

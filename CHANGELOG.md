@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Update the Rust toolchain from 1.60.0 to 1.100.1 and the edition from 2021 to 2024
+- Update dependencies within their current version ranges (`cargo update`), which is required to build on the new toolchain
+- Remove the unused `async-trait` dependency
+- Fix the release workflow to add cross-compilation targets to the pinned toolchain and install MinGW for the Windows build
 - Write the response body to stdout and all logs/errors to stderr
 - Exit with status 22 when the HTTP status is 400 or above (1 for other errors)
 - `--output curl` now includes the request body (`--data-raw`) and quotes values for the shell

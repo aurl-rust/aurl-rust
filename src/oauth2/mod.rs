@@ -11,8 +11,10 @@ mod token;
 
 use std::fmt::Display;
 
-pub use config::{Grant, OAuth2Config};
-pub use token::{AccessToken, CacheError, TokenCache};
+#[cfg(test)]
+pub use config::Grant;
+pub use config::OAuth2Config;
+pub use token::{CacheError, TokenCache};
 
 #[derive(Debug)]
 pub enum AccessTokenError {

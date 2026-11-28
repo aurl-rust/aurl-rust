@@ -19,11 +19,11 @@
 - 正しさ: ロジックの誤り、エラー処理、`unwrap()` / `expect()` による panic の新規追加
 - セキュリティ: アクセストークン・client_secret の漏えい（ログ出力を含む）、TLS 検証の無効化、
   リダイレクト先の扱い（`src/request/cors.rs` の同一オリジン制限）、OAuth の state と PKCE
-- 互換性: Rust 1.60.0（`rust-toolchain.toml`）でビルドできること。新しい構文や、MSRV が 1.60 を超える依存を使っていないか
+- 互換性: `rust-toolchain.toml` で固定した Rust でビルドできること。依存の MSRV が `Cargo.toml` の `rust-version` を超える場合は、`rust-version` も上げているか
 - テスト: 振る舞いを変える変更にテストが伴っているか。テストが本物の `~/.aurl/` に書き込んでいないか
 
 ## Dependabot の PR
 依存更新の PR では、次を重点的に確認する。
 - 更新されるクレート / Action の変更履歴に破壊的変更がないか
-- 新しいバージョンの MSRV が Rust 1.60 以下か
+- 新しいバージョンの MSRV が、`rust-toolchain.toml` で固定した Rust 以下か（超える場合は changes）
 - `Cargo.lock` の差分に、意図しない依存の追加がないか

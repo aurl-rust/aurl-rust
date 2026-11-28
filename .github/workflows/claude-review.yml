@@ -69,7 +69,7 @@ jobs:
             5. verdict の決め方:
                - approve: [must] と [should] の指摘が 1 件もない
                - changes: それ以外
-               - PR AUTHOR が dependabot[bot] で、メジャーバージョンの更新、Rust 1.60 を超える MSRV、
+               - PR AUTHOR が dependabot[bot] で、メジャーバージョンの更新、rust-toolchain.toml の Rust を超える MSRV、
                  または意図しない依存の追加がある場合は必ず changes
             6. event は必ず "COMMENT" にする（APPROVE / REQUEST_CHANGES は使わない。承認は別のワークフローが条件を検査して行う）
           claude_args: |

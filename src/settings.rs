@@ -23,8 +23,8 @@ use std::fmt::Display;
 use std::str::FromStr;
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, USER_AGENT};
 use reqwest::Method;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 
 use crate::oauth2::OAuth2Config;
 use crate::options::Opts;

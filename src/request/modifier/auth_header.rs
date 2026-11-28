@@ -1,8 +1,8 @@
 use std::str::FromStr;
 
 use log::debug;
-use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::RequestBuilder;
+use reqwest::header::{HeaderName, HeaderValue};
 
 use super::RequestModifier;
 use crate::request::RequestError;

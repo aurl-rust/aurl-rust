@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use log::{debug, info, warn};
 use rand::Rng;
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -404,6 +404,12 @@ impl GrantType {
                     ("scope", &config.scopes()?),
                 ]),
             GrantType::AuthorizationCode => {
+                // redirect URL（--callback-port 指定時はポートを差し替えたもの）から
+                // 待ち受けるポートとパスを決める。認可リクエスト・トークンリクエストにも同じ URL を使う
+                let redirect = callback_redirect(&config.redirect()?, callback_port)?;
+                let (port, path) = callback_addr(&redirect)?;
+                let redirect = redirect.as_str();
+
                 // 1. 認可リクエストのURLを作成
                 let verifier = PkceMethod::generate_verifier(64);
                 let (challenge, method) = GrantType::pkce_challenge(PkceMethod::S256, &verifier);
@@ -413,7 +419,7 @@ impl GrantType {
                     ("client_id", &config.client_id()?),
                     ("scope", &config.scopes()?),
                     ("state", random().as_str()),
-                    ("redirect_uri", config.redirect()?.as_str()),
+                    ("redirect_uri", redirect),
                     ("code_challenge", &challenge),
                     ("code_challenge_method", method.to_str()),
                 ]);
@@ -425,11 +431,7 @@ impl GrantType {
 
                 webbrowser::open(url).unwrap();
 
-                // 3. 認可コードを取得する
-                // redirect URL からポートとパスを抽出し、Callback を待ち受ける
-                let redirect_url = config.redirect()?;
-                let (parsed_port, path) = parse_callback_addr(&redirect_url);
-                let port = callback_port.unwrap_or(parsed_port);
+                // 3. 認可コードを取得する（redirect URL のポートとパスで Callback を待ち受ける）
                 let server = AuthCodeServer::new(port, path);
                 let auth_code = server.receive_auth_code().unwrap();
 
@@ -447,7 +449,7 @@ impl GrantType {
                     .form(&[
                         ("code", auth_code.trim()),
                         ("grant_type", "authorization_code"),
-                        ("redirect_uri", config.redirect()?.as_str()),
+                        ("redirect_uri", redirect),
                         ("code_verifier", &verifier),
                     ])
             }
@@ -498,35 +500,25 @@ impl PkceMethod {
     }
 }
 
-// Extract (port, path) from a redirect URL like "http://localhost:8080/callback".
-// Falls back to port 8080 and path "/" if parsing fails.
-fn parse_callback_addr(redirect_url: &str) -> (u16, String) {
-    let default_port: u16 = 80;
-    let default_path = "/".to_string();
+// redirect URL を解析し、--callback-port が指定されていればポートを差し替える
+fn callback_redirect(redirect: &str, port: Option<u16>) -> Result<Url, AccessTokenError> {
+    let mut url = Url::parse(redirect)
+        .map_err(|e| AccessTokenError::InvalidConfig(format!("redirect: {}", e)))?;
+    if let Some(port) = port {
+        url.set_port(Some(port)).map_err(|_| {
+            AccessTokenError::InvalidConfig("redirect: can not set port".to_string())
+        })?;
+    }
+    Ok(url)
+}
 
-    let after_scheme = redirect_url
-        .strip_prefix("http://")
-        .or_else(|| redirect_url.strip_prefix("https://"))
-        .unwrap_or(redirect_url);
-
-    let (host_port, path) = if let Some(slash_pos) = after_scheme.find('/') {
-        (
-            &after_scheme[..slash_pos],
-            after_scheme[slash_pos..].to_string(),
-        )
-    } else {
-        (after_scheme, default_path)
-    };
-
-    let port = if let Some(colon_pos) = host_port.rfind(':') {
-        host_port[colon_pos + 1..]
-            .parse::<u16>()
-            .unwrap_or(default_port)
-    } else {
-        default_port
-    };
-
-    (port, path)
+// redirect URL から Callback サーバーの (ポート, パス) を取り出す。
+// ポート省略時はスキームの既定ポート（http: 80 / https: 443）
+fn callback_addr(redirect: &Url) -> Result<(u16, String), AccessTokenError> {
+    let port = redirect
+        .port_or_known_default()
+        .ok_or_else(|| AccessTokenError::InvalidConfig("redirect: unknown port".to_string()))?;
+    Ok((port, redirect.path().to_string()))
 }
 
 // Generate Random State String (128-bit entropy, RFC 6749 compliant)
@@ -534,4 +526,39 @@ fn random() -> String {
     let mut rng = rand::thread_rng();
     let val: [u8; 16] = rng.gen();
     base64::encode(&val)
+}
+
+#[cfg(test)]
+mod callback_test {
+    use super::*;
+
+    #[test]
+    fn callback_addr_from_redirect() {
+        let url = callback_redirect("http://localhost:8080/callback", None).unwrap();
+        assert_eq!(
+            callback_addr(&url).unwrap(),
+            (8080, "/callback".to_string())
+        );
+    }
+
+    #[test]
+    fn callback_addr_default_port_and_root_path() {
+        let url = callback_redirect("http://localhost", None).unwrap();
+        assert_eq!(callback_addr(&url).unwrap(), (80, "/".to_string()));
+    }
+
+    #[test]
+    fn callback_port_overrides_redirect_uri() {
+        let url = callback_redirect("http://localhost:8080/callback?x=1", Some(9000)).unwrap();
+        assert_eq!(url.as_str(), "http://localhost:9000/callback?x=1");
+        assert_eq!(
+            callback_addr(&url).unwrap(),
+            (9000, "/callback".to_string())
+        );
+    }
+
+    #[test]
+    fn invalid_redirect_is_config_error() {
+        assert!(callback_redirect("not a url", None).is_err());
+    }
 }

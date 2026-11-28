@@ -25,7 +25,7 @@ pub struct Opts {
     pub url: String,
     #[clap(short = 'd', long)]
     pub data: Option<String>,
-    /// Override the callback server port for authorization_code grant (default: parsed from redirect URL, fallback 80)
+    /// Override the port of the redirect URL for authorization_code grant (used for both redirect_uri and the local callback server)
     #[clap(long)]
     pub callback_port: Option<u16>,
 }

@@ -18,6 +18,7 @@ pub enum AccessTokenError {
     HttpError(reqwest::Error),
     AuthorizationFailed(String),
     Secret(SecretError),
+    InteractionRequired,
 }
 
 impl Display for AccessTokenError {
@@ -27,6 +28,10 @@ impl Display for AccessTokenError {
             AccessTokenError::HttpError(e) => write!(f, "{}", crate::error_chain::with_causes(e)),
             AccessTokenError::AuthorizationFailed(s) => write!(f, "Authorization failed: {}", s),
             AccessTokenError::Secret(e) => write!(f, "Can not read the secret: {}", e),
+            AccessTokenError::InteractionRequired => write!(
+                f,
+                "Signing in needs a browser, but --non-interactive is set and there is no valid token"
+            ),
         }
     }
 }

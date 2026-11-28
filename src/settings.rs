@@ -9,6 +9,8 @@
 //! | `--auth-header-template`  | `auth.header_template`       | `modifier::auth_header`          |
 //! | `--callback-port`         | `auth.callback_port`         | 認可コードフロー                 |
 //! | `--output`                | `output`                     | `Dispatcher`（送信 or curl 出力） |
+//! | `--non-interactive`       | `auth.interactive`（反転）   | `Dispatcher`（ブラウザ認可を止める） |
+//! | `--json`                  | `format`                     | `cli`・`main`（`report`）        |
 //! | `-v, --verbose`           | （`main` でロガーに渡す）    | ロガー                           |
 //!
 //! `aurl init` のオプションは [`InitSettings::resolve`] で変換する。
@@ -40,6 +42,7 @@ use crate::oauth2::{GrantType, OAuth2Config};
 use crate::options::{InitOpts, Opts};
 use crate::output::Type as OutputMode;
 use crate::profile::{ProfileError, is_valid_name};
+use crate::report::Format;
 use crate::request::AuthHeaderTemplate;
 use crate::version;
 
@@ -49,6 +52,7 @@ pub struct Settings {
     pub request: RequestSpec,
     pub auth: AuthSettings,
     pub output: OutputMode,
+    pub format: Format,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +68,7 @@ pub struct RequestSpec {
 pub struct AuthSettings {
     pub header_template: Option<AuthHeaderTemplate>,
     pub callback_port: Option<u16>,
+    pub interactive: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -111,8 +116,14 @@ impl Settings {
             auth: AuthSettings {
                 header_template,
                 callback_port: opts.callback_port,
+                interactive: !opts.non_interactive,
             },
             output: opts.output,
+            format: if opts.json {
+                Format::Json
+            } else {
+                Format::Plain
+            },
         })
     }
 }
@@ -251,6 +262,16 @@ mod test {
             default_user_agent: None,
             default_auth_header_template: None,
         }
+    }
+
+    #[test]
+    fn json_and_non_interactive_map_to_format_and_interactive() {
+        let defaults = resolve(&[], &profile()).unwrap();
+        assert_eq!(defaults.format, Format::Plain);
+        assert!(defaults.auth.interactive);
+        let flagged = resolve(&["--json", "--non-interactive"], &profile()).unwrap();
+        assert_eq!(flagged.format, Format::Json);
+        assert!(!flagged.auth.interactive);
     }
 
     fn resolve(args: &[&str], profile: &OAuth2Config) -> Result<Settings, SettingsError> {

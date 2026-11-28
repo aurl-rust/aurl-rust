@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use reqwest::Request;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Type {
     Curl,
     None,

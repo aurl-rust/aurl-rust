@@ -20,47 +20,32 @@ installing with `--locked` is recommended.
 ## Usage
 
 ```
-aurl-rust 
+Usage: aurl-rust [OPTIONS] <URL>
 
-USAGE:
-    aurl-rust [OPTIONS] <URL>
+Arguments:
+  <URL>  Request URL
 
-ARGS:
-    <URL>    Request URL
-
-OPTIONS:
-        --auth-header-template <AUTH_HEADER_TEMPLATE>
-            Custom auth header "NAME=VALUE" with a $token placeholder (overrides
-            default_auth_header_template in the profile)
-
-        --callback-port <CALLBACK_PORT>
-            Override the port of the redirect URL for authorization_code grant (used for both
-            redirect_uri and the local callback server)
-
-    -d, --data <DATA>
-            Request body
-
-    -h, --help
-            Print help information
-
-    -H, --header <HEADER>
-            Request header "NAME: VALUE". Can be specified multiple times
-
-        --output <OUTPUT>
-            Output mode (case insensitive). curl: print a curl command instead of sending. none:
-            send the request and print the response body [default: none]
-
-    -p, --profile <PROFILE>
-            Profile name in ~/.aurl/profiles [default: default]
-
-        --timeout <TIMEOUT>
-            Timeout in seconds for the token request and the API request [default: 30]
-
-    -v, --verbose
-            Print debug logs (to stderr)
-
-    -X, --request <REQUEST>
-            HTTP method [default: GET]
+Options:
+  -p, --profile <PROFILE>
+          Profile name in ~/.aurl/profiles [default: default]
+  -X, --request <REQUEST>
+          HTTP method [default: GET]
+  -H, --header <HEADER>
+          Request header "NAME: VALUE". Can be specified multiple times
+  -v, --verbose
+          Print debug logs (to stderr)
+      --auth-header-template <AUTH_HEADER_TEMPLATE>
+          Custom auth header "NAME=VALUE" with a $token placeholder (overrides default_auth_header_template in the profile)
+      --output <OUTPUT>
+          Output mode (case insensitive). curl: print a curl command instead of sending. none: send the request and print the response body [default: none]
+      --timeout <TIMEOUT>
+          Timeout in seconds for the token request and the API request [default: 30]
+  -d, --data <DATA>
+          Request body
+      --callback-port <CALLBACK_PORT>
+          Override the port of the redirect URL for authorization_code grant (used for both redirect_uri and the local callback server)
+  -h, --help
+          Print help
 ```
 
 - The response body (or the curl command with `--output curl`) is written to stdout. Logs and errors are written to stderr.

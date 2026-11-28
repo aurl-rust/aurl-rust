@@ -312,9 +312,8 @@ pub async fn run(
 
     let data = stores
         .profiles
-        .read(&settings.profile)
-        .map_err(InitError::Profile)?
-        .ok_or_else(|| InitError::Profile(ProfileError::NotFound(settings.profile.clone())))?;
+        .require(&settings.profile)
+        .map_err(InitError::Profile)?;
     info!("Try it: aurl -p {} <URL>", settings.profile);
     Ok(describe(&settings.profile, created, &data))
 }

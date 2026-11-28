@@ -18,7 +18,7 @@
 ## 観点
 - 正しさ: ロジックの誤り、エラー処理、`unwrap()` / `expect()` による panic の新規追加
 - セキュリティ: アクセストークン・client_secret の漏えい（ログ出力を含む）、TLS 検証の無効化、
-  リダイレクト先の扱い（`src/request/cors.rs` の同一オリジン制限）、OAuth の state と PKCE
+  リダイレクト先の扱い（`src/request/redirect.rs` の判定と、トークン取得・ディスカバリ用クライアントの同一オリジン固定）、OAuth の state と PKCE
 - 互換性: `rust-toolchain.toml` で固定した Rust でビルドできること。依存の MSRV が `Cargo.toml` の `rust-version` を超える場合は、`rust-version` も上げているか
 - テスト: 振る舞いを変える変更にテストが伴っているか。テストが本物の設定・状態ディレクトリ（`~/.config/aurl/`、`~/.local/state/aurl/`）に書き込んでいないか
 - コメント: 処理の説明、名前や型の言い換え、設計判断の説明、コメントアウトしたコード、TODO、変更の経緯を述べるコメントを足していないか（足していれば [should]。名前・型・テスト・文書で表す）。残してよいのは、依存・プラットフォーム・プロトコルの制約のうち、コードでは変えられず確かめられないものを、制約の名前と確認先（RFC の節や Issue）つきで書いたコメント。例外は `settings.rs` 先頭のオプション対応表と、Kani の前提の理由（CLAUDE.md の「Comments」）

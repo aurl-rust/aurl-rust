@@ -10,6 +10,7 @@ mod digest;
 mod discovery;
 mod error_chain;
 mod fsutil;
+mod host_pattern;
 mod init;
 mod logger;
 mod oauth2;

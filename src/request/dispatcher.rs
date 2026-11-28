@@ -8,8 +8,13 @@ use crate::request::modifier::{RequestModifier, auth_header, body, headers, time
 use crate::request::response::Response;
 use crate::settings::Settings;
 
+pub struct Clients {
+    pub internal: Client,
+    pub api: Client,
+}
+
 pub struct Dispatcher {
-    pub client: Client,
+    pub clients: Clients,
     pub cache: TokenCache,
 }
 
@@ -26,7 +31,11 @@ impl Dispatcher {
             let mut token = match self.cache.load(&settings.profile, &fingerprint) {
                 Some(t) => t,
                 None => oauth2
-                    .get_access_token(&self.client, spec.timeout, settings.auth.callback_port)
+                    .get_access_token(
+                        &self.clients.internal,
+                        spec.timeout,
+                        settings.auth.callback_port,
+                    )
                     .await
                     .map_err(RequestError::OAuth)?,
             };
@@ -36,7 +45,10 @@ impl Dispatcher {
                 .save(&settings.profile, &fingerprint, &mut token)
                 .unwrap_or_else(|err| warn!("can not save cache. {}", err));
 
-            let mut req = self.client.request(spec.method.clone(), spec.url.clone());
+            let mut req = self
+                .clients
+                .api
+                .request(spec.method.clone(), spec.url.clone());
             req = headers(spec.headers.clone()).apply(req)?;
             req = auth_header(token.access_token, settings.auth.header_template.clone())
                 .apply(req)?;
@@ -106,7 +118,10 @@ mod test {
         );
         let dir = TempDir::new("dispatcher-fingerprint");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: Clients {
+                internal: client(),
+                api: client(),
+            },
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let token_requests = || {
@@ -209,7 +224,10 @@ mod secret_resolution {
         );
         let dir = TempDir::new("secret-resolution");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: Clients {
+                internal: client(),
+                api: client(),
+            },
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
 

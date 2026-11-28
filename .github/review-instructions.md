@@ -21,6 +21,8 @@
   リダイレクト先の扱い（`src/request/cors.rs` の同一オリジン制限）、OAuth の state と PKCE
 - 互換性: `rust-toolchain.toml` で固定した Rust でビルドできること。依存の MSRV が `Cargo.toml` の `rust-version` を超える場合は、`rust-version` も上げているか
 - テスト: 振る舞いを変える変更にテストが伴っているか。テストが本物の `~/.aurl/` に書き込んでいないか
+- 検証: Kani の検証（`#[cfg(kani)] mod verification`）が対象にしているコードを変えたら、検証も合わせて直しているか。`kani::assume` / `any_where` で前提を足すときは、起こりえない理由がコメントにあるか。信頼できない入力（サーバーの応答、リダイレクト先、CLI の文字列）を扱う関数を足したら、proptest の性質テストがあるか
+- Claude Code の設定（`.claude/`）: `extraKnownMarketplaces` の `ref` がコミット SHA で固定され `autoUpdate` が false か（そうでなければ [must]）。ワークフローで Claude を動かすステップが pstack を無効にしているか。pstack の固定を更新する PR は、上流の差分（skills・hooks・agents）を確認した旨が本文にあるか
 
 ## Dependabot の PR
 依存更新の PR では、次を重点的に確認する。

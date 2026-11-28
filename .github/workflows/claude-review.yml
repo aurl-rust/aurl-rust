@@ -39,10 +39,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      # pstack（.claude/settings.json で有効化しているプラグイン）は CI では使わない。
+      # レビューと指摘対応の手順はこのファイルのプロンプトだけで決め、外部プラグインの指示や
+      # SessionStart フックを混ぜない（-p 実行ではもともと読み込まれないが、明示的に止める）
       - uses: anthropics/claude-code-action@v1
+        env:
+          PSTACK_SESSION_HOOK: "off"
         with:
           # Dependabot の PR では Actions のシークレットが渡らないため、同じトークンを Dependabot シークレットにも登録する
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          settings: '{"enabledPlugins": {"pstack@pstack-claude": false}}'
           allowed_bots: "dependabot[bot]"
           prompt: |
             REPO: ${{ github.repository }}

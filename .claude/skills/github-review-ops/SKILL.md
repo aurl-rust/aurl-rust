@@ -62,6 +62,8 @@ GitHub リポジトリに「Claude Review がレビュー → Review Address が
 - 必須: 自動修正の push では再レビューしない（無限ループ防止）
 - 必須: 仕様の不確かな点は「未確認」と明記し、安全側に止まる作りにする（判定できなければマージされない）
 - 禁止: 人の PR を自動で承認する仕組み、push のたびの再レビューと自動修正の組み合わせ
+- 禁止: レビュースレッドへの対応に pstack の `babysit` / `get-pr-comments` を使うこと（A/B/C の返信と「返信のない解決の禁止」を守れないため）。CI の失敗や競合の解消には `pstack:fix-ci` / `pstack:fix-merge-conflicts` を使ってよい
+- 必須: Claude を動かすワークフローではプロジェクトのプラグイン（pstack）を無効にする（`settings` の `enabledPlugins` を false、`PSTACK_SESSION_HOOK=off`）。PR 側の変更でレビューの手順を変えられないようにするため
 - 優先順位: 安全（誤マージしない）＞ 自動化の範囲 ＞ コスト
 
 ## 6. 手順

@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Enable the pstack Claude Code plugin for the project (pinned commit, no auto-update); CLAUDE.md defines how it fits the existing skills and review flow, and the Claude workflows disable it
 - Add property tests (proptest) for callback parsing, the same-origin redirect policy, PKCE challenges and header precedence
 - Add formal verification with Kani for token expiry and the 401 retry loop (`cargo kani`, CI job `kani`)
 - Fix an overflow when the token endpoint returns a huge `expires_in` (debug builds panicked; release builds treated the token as already expired and fetched a new one every time)

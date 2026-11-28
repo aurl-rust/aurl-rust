@@ -103,6 +103,10 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 |`default_user_agent` | User-Agent used when you do not pass one with `-H` | optional | `my-tool/1.0` |
 |`default_auth_header_template` | Put the access token in a custom header instead of `Authorization: Bearer`. | optional | `x-hogehoge=hoge $token`
 
+### Token cache
+
+aurl keeps the access token of each profile and reuses it until it expires. The token is reused only while the token endpoint, `client_id`, `username` (for the `password` grant), `grant_type` (aliases are treated as the same value) and `scopes` stay the same. The token endpoint counts as the one aurl really uses, so an explicit `auth_server_token_endpoint` and the same URL taken from the metadata are the same. If you change one of them, for example by running `aurl init --client-id ...` or `aurl init --auth-server ...` for a different server, aurl requests a new token. Changing the client secret, the redirect URL or the default headers does not. Token files made by earlier versions have no such mark and are ignored.
+
 ### Secrets
 
 `client_secret` and `password` accept either a plain string or a reference written as a table. A string is always a literal value, so a reference never looks like one.
@@ -111,6 +115,8 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 client_secret = "plain-text-value"      # stored as is (not recommended)
 client_secret = { env = "IDP_SECRET" }  # read from the environment variable when a token is requested
 ```
+
+A reference can also be written as a table (`[client_secret]` with `env = "NAME"`). When `aurl init` updates such a secret it rewrites it in the inline form, and a comment above the `[client_secret]` header is lost, so prefer the inline form.
 
 aurl reads a reference only when it has to request a token. While a cached token is valid, the variable does not need to be set. More sources (external commands for password managers and cloud secret managers, OS keychains) will use the same table form.
 

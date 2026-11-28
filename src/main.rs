@@ -6,6 +6,7 @@ use log::error;
 mod auth_server_store;
 mod authserver;
 mod cli;
+mod digest;
 mod discovery;
 mod error_chain;
 mod fsutil;

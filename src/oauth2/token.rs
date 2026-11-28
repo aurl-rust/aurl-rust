@@ -10,7 +10,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::fsutil::write_private_atomic;
+use crate::fsutil::{warn_if_others_can_access, write_private_atomic};
 
 const EXPIRY_LEEWAY_SECS: u64 = 30;
 
@@ -104,7 +104,9 @@ impl TokenCache {
     }
 
     pub fn load(&self, profile: &str, fingerprint: &str) -> Option<AccessToken> {
-        let file = File::open(self.file(profile)).ok()?;
+        let path = self.file(profile);
+        let file = File::open(&path).ok()?;
+        warn_if_others_can_access("token file", &path);
         match serde_json::from_reader::<_, StoredToken>(BufReader::new(file)) {
             Ok(stored) if stored.fingerprint.as_deref() != Some(fingerprint) => {
                 debug!("cache was made for another configuration: {}", profile);

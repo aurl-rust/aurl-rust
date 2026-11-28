@@ -3,6 +3,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use log::warn;
+
+use crate::output::shell_quote;
+
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, PartialEq)]
@@ -95,6 +99,29 @@ pub fn create_private_new(file: &Path, text: &str) -> Result<(), CreateError> {
     outcome
 }
 
+pub fn warn_if_others_can_access(what: &str, file: &Path) {
+    if let Some(mode) = mode_open_to_others(file) {
+        warn!(
+            "other users can access the {} (mode {:04o}). Run: chmod 600 {}",
+            what,
+            mode,
+            shell_quote(&file.to_string_lossy())
+        );
+    }
+}
+
+#[cfg(unix)]
+fn mode_open_to_others(file: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(file).ok()?.permissions().mode() & 0o777;
+    (mode & 0o077 != 0).then_some(mode)
+}
+
+#[cfg(not(unix))]
+fn mode_open_to_others(_file: &Path) -> Option<u32> {
+    None
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -112,6 +139,45 @@ mod test {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(names, vec!["x.json".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_mode_with_a_group_or_other_bit_is_open_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("mode");
+        let file = dir.path().join("x");
+        write_private_atomic(&file, "").unwrap();
+        for mode in 0..=0o777u32 {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            let owner_only = [0, 0o100, 0o200, 0o300, 0o400, 0o500, 0o600, 0o700].contains(&mode);
+            assert_eq!(
+                mode_open_to_others(&file),
+                (!owner_only).then_some(mode),
+                "{:o}",
+                mode
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_judged_by_its_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("mode-symlink");
+        let target = dir.path().join("target");
+        let link = dir.path().join("link");
+        write_private_atomic(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(mode_open_to_others(&link), None);
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode_open_to_others(&link), Some(0o644));
+    }
+
+    #[test]
+    fn a_missing_file_is_not_reported() {
+        let dir = TempDir::new("mode-missing");
+        assert_eq!(mode_open_to_others(&dir.path().join("none")), None);
     }
 
     #[cfg(unix)]

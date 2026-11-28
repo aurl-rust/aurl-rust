@@ -47,7 +47,7 @@ impl Output for Curl {
 }
 
 // POSIX sh: 単一引用符の中には ' を書けない（XCU 2.2.2 Single-Quotes）
-fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 

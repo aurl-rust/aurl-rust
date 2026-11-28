@@ -100,7 +100,7 @@ impl TokenCache {
     pub fn save(&self, profile: &str, token: &mut AccessToken) -> Result<(), CacheError> {
         fs::create_dir_all(&self.dir).map_err(|e| CacheError::Io(e.to_string()))?;
         if token.ttl.is_none() {
-            token.ttl = Some(now() + token.expires_in);
+            token.ttl = Some(expires_at(now(), token.expires_in));
         }
         let json = serde_json::to_string(token).map_err(|e| CacheError::Io(e.to_string()))?;
         let mut file =
@@ -114,6 +114,11 @@ impl TokenCache {
             warn!("can not remove cache: {}", e);
         }
     }
+}
+
+/// 有効期限（UNIX 秒）。`expires_in` はサーバーが返す値なので、巨大な値でも桁あふれさせない
+fn expires_at(now: u64, expires_in: u64) -> u64 {
+    now.saturating_add(expires_in)
 }
 
 fn now() -> u64 {
@@ -184,6 +189,17 @@ mod test {
         fs::write(cache.file("broken"), "not json").unwrap();
         assert!(cache.load("broken").is_none());
         cache.remove("broken");
+    }
+
+    #[test]
+    fn huge_expires_in_does_not_overflow() {
+        // サーバーが u64::MAX を返しても panic せず、期限切れ扱いにもならない
+        assert_eq!(expires_at(10, u64::MAX), u64::MAX);
+        let cache = temp_cache("huge");
+        let mut t = token(u64::MAX);
+        cache.save("p", &mut t).unwrap();
+        assert!(cache.load("p").is_some());
+        cache.remove("p");
     }
 
     #[test]

@@ -165,7 +165,7 @@ Release workflow (`.github/workflows/release.yml`) triggers on `v*` tag pushes, 
 
 The toolchain is pinned in `rust-toolchain.toml` (currently `1.100.1`, with `rustfmt` and `clippy`); rustup installs it automatically (`rustup toolchain install` if missing). The crate uses edition 2024 and declares `rust-version = "1.88"` in `Cargo.toml` — the oldest Rust the dependencies build with, verified by the `msrv` CI job (`cargo +<rust-version> check --locked`).
 
-Dependabot (`.github/dependabot.yml`) opens weekly PRs for Cargo dependencies, GitHub Actions and the Rust toolchain. Enable auto-merge on the ones to take. If a dependency update needs a newer Rust, `msrv` fails — raise `rust-version`. If a new Rust release adds lints, fix them in that PR.
+Dependabot (`.github/dependabot.yml`) opens weekly PRs for Cargo dependencies, GitHub Actions and the Rust toolchain. `dependabot-automerge.yml` enables auto-merge for patch and minor updates; enable it or merge by hand for the rest (major updates, or an update without a semver type). It merges with `GITHUB_TOKEN`, so such a merge starts no `push` workflows on `main` (CodeQL still runs weekly), and GitHub may refuse it for updates that change `.github/workflows/`. If a dependency update needs a newer Rust, `msrv` fails — raise `rust-version`. If a new Rust release adds lints, fix them in that PR.
 
 ## Claude Code Harness
 

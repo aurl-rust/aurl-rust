@@ -45,7 +45,9 @@ PR 作成
 1. **シークレット**: `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` で発行）を Settings → Secrets and variables → **Actions** に登録する
    - API キーを使う場合は、ワークフローの `claude_code_oauth_token` を `anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}` に置き換える
 2. **自動マージの許可**: Settings → General → Pull Requests → **Allow auto-merge** をオン
-3. **ルールセット**: Settings → Rules → Rulesets で `main` 向けに作成
+3. **ルールセット**: Settings → Rules → Rulesets → New ruleset → **Import a ruleset** で
+   `.github/rulesets/main.json` を読み込む（以下の内容がまとめて設定される。手で作る場合も同じ内容にする）
+   - 対象: 既定ブランチ（`main`）。削除と force push も禁止
    - Require a pull request before merging
      - **Required approvals: 1**
      - **Dismiss stale pull request approvals when new commits are pushed** をオン（Claude の修正 push 後の最終状態を人が承認するため）

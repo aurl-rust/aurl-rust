@@ -98,7 +98,7 @@ impl Display for DiscoveryError {
     }
 }
 
-fn check_url(value: &str, what: &str) -> Result<Url, String> {
+pub fn check_url(value: &str, what: &str) -> Result<Url, String> {
     let url =
         Url::parse(value).map_err(|e| format!("{} is not a valid URL ({}): {}", what, e, value))?;
     let allowed = match url.scheme() {

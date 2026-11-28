@@ -1,6 +1,7 @@
 use std::fmt::Display;
 
 use crate::digest::sha256_hex;
+use crate::discovery::check_url;
 use crate::profile::ProfileData;
 use crate::secret::SecretRef;
 
@@ -8,6 +9,7 @@ use crate::secret::SecretRef;
 pub enum ConfigError {
     MissingField(String),
     InvalidGrantType(String),
+    InvalidEndpoint(String),
 }
 
 impl Display for ConfigError {
@@ -19,6 +21,7 @@ impl Display for ConfigError {
                 s
             ),
             ConfigError::InvalidGrantType(s) => write!(f, "Invalid GrantType: {}", s),
+            ConfigError::InvalidEndpoint(s) => write!(f, "Invalid endpoint: {}", s),
         }
     }
 }
@@ -158,13 +161,16 @@ impl OAuth2Config {
             None => return Err(ConfigError::InvalidGrantType(grant_type)),
         };
 
+        let token_endpoint = data
+            .auth_server_token_endpoint
+            .clone()
+            .or_else(|| discovered.token.clone())
+            .ok_or_else(|| missing_endpoint("auth_server_token_endpoint"))?;
+        check_url(&token_endpoint, "the token endpoint").map_err(ConfigError::InvalidEndpoint)?;
+
         Ok(OAuth2Config {
             grant,
-            token_endpoint: data
-                .auth_server_token_endpoint
-                .clone()
-                .or_else(|| discovered.token.clone())
-                .ok_or_else(|| missing_endpoint("auth_server_token_endpoint"))?,
+            token_endpoint,
             client_id: required(&data.client_id, "client_id")?,
             client_secret: data.client_secret.clone(),
             scopes: required(&data.scopes, "scopes")?,
@@ -479,5 +485,62 @@ mod test {
         assert!(with_server.contains("metadata of https://idp has none"));
         let without = load(common, &none()).unwrap_err().to_string();
         assert!(without.contains("or set auth_server"));
+    }
+
+    fn load_with_token_endpoint(endpoint: &str) -> Result<OAuth2Config, ConfigError> {
+        load(
+            &format!(
+                "grant_type = \"client\"\nclient_id = \"cid\"\nscopes = \"read\"\nauth_server_token_endpoint = \"{}\"",
+                endpoint
+            ),
+            &none(),
+        )
+    }
+
+    #[test]
+    fn the_token_endpoint_must_be_https_or_a_loopback_http_url() {
+        for ok in [
+            "https://idp.example.com/token",
+            "http://localhost:8080/token",
+            "http://127.0.0.1:9/token",
+            "http://[::1]:9/token",
+        ] {
+            assert!(load_with_token_endpoint(ok).is_ok(), "{}", ok);
+        }
+        for rejected in [
+            "http://idp.example.com/token",
+            "ftp://idp.example.com/token",
+            "idp.example.com/token",
+        ] {
+            assert!(
+                matches!(
+                    load_with_token_endpoint(rejected),
+                    Err(ConfigError::InvalidEndpoint(_))
+                ),
+                "{}",
+                rejected
+            );
+        }
+    }
+
+    #[test]
+    fn a_discovered_token_endpoint_is_checked_too() {
+        let discovered = Endpoints {
+            token: Some("http://idp.example.com/token".to_string()),
+            authorization: None,
+        };
+        let result = load(
+            "grant_type = \"client\"\nclient_id = \"cid\"\nscopes = \"read\"",
+            &discovered,
+        );
+        assert!(matches!(result, Err(ConfigError::InvalidEndpoint(_))));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn plain_http_to_a_remote_host_is_never_accepted(host in "[a-z]{1,12}\\.example\\.com") {
+            let result = load_with_token_endpoint(&format!("http://{}/token", host));
+            proptest::prop_assert!(matches!(result, Err(ConfigError::InvalidEndpoint(_))));
+        }
     }
 }

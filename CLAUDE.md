@@ -69,7 +69,7 @@ src/
 ├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery and the writes
 ├── oauth2/
 │   ├── mod.rs            # AccessTokenError and re-exports
-│   ├── config.rs         # OAuth2Config + Grant enum + Endpoints; built from ProfileData and discovered endpoints; required fields per grant are validated here
+│   ├── config.rs         # OAuth2Config + Grant enum + Endpoints; built from ProfileData and discovered endpoints; required fields per grant are validated here, and the token endpoint must be https (http only for localhost, as `discovery::check_url`)
 │   ├── grant.rs          # Token requests per grant (resolves secrets first); authorization code flow (PKCE + state verification)
 │   ├── pkce.rs           # PKCE verifier/challenge (S256) and random state
 │   └── token.rs          # AccessToken and TokenCache (cache dir is injectable; tests use a temp dir)

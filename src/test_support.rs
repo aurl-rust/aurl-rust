@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use reqwest::Client;
 
+use crate::request::Clients;
+
 pub type ReceivedRequests = Arc<Mutex<Vec<String>>>;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -120,4 +122,11 @@ pub fn client() -> Client {
         .no_proxy()
         .build()
         .expect("build a client")
+}
+
+pub fn clients() -> Clients {
+    Clients {
+        internal: client(),
+        api: client(),
+    }
 }

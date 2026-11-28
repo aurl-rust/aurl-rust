@@ -1,4 +1,4 @@
-use std::process::abort;
+use std::process::exit;
 
 use log::error;
 
@@ -21,15 +21,15 @@ async fn main() {
     match cli::execute(opts).await {
         Err(AppError::RequestError(e)) => {
             error!("RequestError: {}", e);
-            abort();
+            exit(1);
         }
         Err(AppError::ProfileNotFound(profile)) => {
             error!("Profile not found: {}", profile);
-            abort();
+            exit(1);
         }
         Err(AppError::InvalidConfig(e)) => {
             error!("Invalid .aurl/profiles: {}", e);
-            abort();
+            exit(1);
         }
         Ok(_) => (),
     }

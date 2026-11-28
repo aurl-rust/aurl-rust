@@ -52,7 +52,7 @@ impl OAuth2Config {
         };
 
         let res = req.timeout(timeout).send().await?.error_for_status()?;
-        res.json().await.map_err(AccessTokenError::HttpError)
+        res.json().await.map_err(AccessTokenError::from)
     }
 
     fn token_request(&self, http: &Client, client_secret: Option<&Secret>) -> RequestBuilder {

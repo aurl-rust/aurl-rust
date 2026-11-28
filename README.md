@@ -54,6 +54,21 @@ To create a profile from an authorization server's metadata, run `aurl init --he
 - HTTPS certificates are verified with the OS certificate store (rustls). To trust an additional CA, add it to the OS store (on Linux, `SSL_CERT_FILE` also works).
 - Exit status: `0` success, `1` error (profile, option, authorization, network), `22` HTTP status 400 or above (same as `curl --fail`).
 
+### Secrets in logs and errors
+
+The logs of `-v`, and the error messages about options and HTTP requests, hide these as `<redacted>`:
+
+- the values of `-H` in the list of options, and of headers whose name suggests a credential (`Authorization`, `Cookie`, `Set-Cookie`, or a name containing `auth`, `token`, `secret`, `key`, `password` or `credential`) in the response
+- the value part of `--auth-header-template`
+- the user info, the query values and the fragment of URLs (also in the `Location` response header)
+
+The body given with `-d` is shown only as its size. Header names, URL paths and query keys stay visible, and so do the values of other response headers, so read a log before you share it.
+
+Two outputs contain secrets by design:
+
+- `--output curl` prints the token, the headers and the body, so that the command can be run as is.
+- With `authorization_code`, aurl prints the authorization URL even without `-v`, so that you can open it yourself when no browser starts. Its `state` and `code_challenge` are not enough to get a token: that needs the `code_verifier`, which is never printed.
+
 ## Files
 
 aurl keeps its files in two places. Both follow the XDG Base Directory convention.

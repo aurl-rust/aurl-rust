@@ -73,7 +73,7 @@ fn http_client() -> Result<Client, AppError> {
     Client::builder()
         .redirect(same_origin_redirect_policy())
         .build()
-        .map_err(|e| AppError::RequestError(RequestError::Http(e)))
+        .map_err(|e| AppError::RequestError(e.into()))
 }
 
 async fn execute_init(opts: InitOpts) -> Result<Outcome, AppError> {
@@ -248,7 +248,7 @@ async fn run_request(opts: Opts, paths: &ConfigPaths, client: Client) -> Result<
             let body = res
                 .text()
                 .await
-                .map_err(|e| AppError::RequestError(RequestError::Http(e)))?;
+                .map_err(|e| AppError::RequestError(e.into()))?;
             Ok(Outcome {
                 body,
                 status: Some(status),

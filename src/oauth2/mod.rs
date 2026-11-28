@@ -5,6 +5,7 @@ mod token;
 
 use std::fmt::Display;
 
+use crate::error_chain::HttpError;
 use crate::secret::SecretError;
 
 #[cfg(test)]
@@ -15,7 +16,7 @@ pub use token::TokenCache;
 #[derive(Debug)]
 pub enum AccessTokenError {
     InvalidConfig(String),
-    HttpError(reqwest::Error),
+    HttpError(HttpError),
     AuthorizationFailed(String),
     Secret(SecretError),
 }
@@ -49,6 +50,6 @@ impl From<SecretError> for AccessTokenError {
 
 impl From<reqwest::Error> for AccessTokenError {
     fn from(e: reqwest::Error) -> Self {
-        AccessTokenError::HttpError(e)
+        AccessTokenError::HttpError(e.into())
     }
 }

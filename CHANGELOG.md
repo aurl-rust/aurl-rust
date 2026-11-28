@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Update dirs 4 → 7, webbrowser 0.8 → 1, tini 1.0 → 1.3, and base64 0.13 → 0.23 (drop base64-url; PKCE uses the URL-safe no-padding engine)
 - Update the Rust toolchain from 1.60.0 to 1.100.1 and the edition from 2021 to 2024
 - Update dependencies within their current version ranges (`cargo update`), which is required to build on the new toolchain
 - Remove the unused `async-trait` dependency

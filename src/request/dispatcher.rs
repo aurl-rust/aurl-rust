@@ -90,6 +90,90 @@ mod test {
     }
 }
 
+#[cfg(test)]
+mod secret_resolution {
+    use super::*;
+    use crate::oauth2::{AccessTokenError, Grant};
+    use crate::options::Opts;
+    use crate::secret::SecretRef;
+    use crate::test_support::{ReceivedRequests, TempDir, bind, client, serve};
+    use clap::Parser;
+
+    const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
+    const UNSET_VARIABLE: &str = "AURL_TEST_SECRET_THAT_IS_NOT_SET";
+
+    fn config(base: &str, secret: SecretRef) -> OAuth2Config {
+        OAuth2Config {
+            grant: Grant::ClientCredentials,
+            token_endpoint: format!("{}/token", base),
+            client_id: "abc".to_string(),
+            client_secret: Some(secret),
+            scopes: "read".to_string(),
+            default_content_type: None,
+            default_user_agent: None,
+            default_auth_header_template: None,
+        }
+    }
+
+    fn count(received: &ReceivedRequests, prefix: &str) -> usize {
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with(prefix))
+            .count()
+    }
+
+    async fn send(
+        dispatcher: &Dispatcher,
+        base: &str,
+        config: &OAuth2Config,
+    ) -> Result<Response, RequestError> {
+        let opts = Opts::try_parse_from(["aurl", "-p", "dev", &format!("{}/api", base)]).unwrap();
+        let settings = Settings::resolve(opts, config).unwrap();
+        dispatcher.send(&settings, config).await
+    }
+
+    #[tokio::test]
+    async fn a_valid_cached_token_needs_no_secret_and_an_empty_cache_fails_before_any_request() {
+        let (listener, base) = bind();
+        let received = serve(
+            listener,
+            vec![
+                ("/token".into(), 200, TOKEN.into()),
+                ("/api".into(), 200, "{}".into()),
+            ],
+        );
+        let dir = TempDir::new("secret-resolution");
+        let dispatcher = Dispatcher {
+            client: client(),
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+
+        let usable = config(&base, SecretRef::Literal("s3cret".to_string()));
+        send(&dispatcher, &base, &usable).await.unwrap();
+        assert_eq!(count(&received, "POST /token"), 1);
+
+        let unresolvable = config(&base, SecretRef::Env(UNSET_VARIABLE.to_string()));
+        send(&dispatcher, &base, &unresolvable).await.unwrap();
+        assert_eq!(count(&received, "POST /token"), 1);
+        assert_eq!(count(&received, "GET /api"), 2);
+
+        dispatcher.cache.remove("dev");
+        let failure = send(&dispatcher, &base, &unresolvable).await;
+        assert!(
+            matches!(
+                failure,
+                Err(RequestError::OAuth(AccessTokenError::Secret(_)))
+            ),
+            "{:?}",
+            failure.err()
+        );
+        assert_eq!(count(&received, "POST /token"), 1);
+        assert_eq!(count(&received, "GET /api"), 2);
+    }
+}
+
 #[cfg(kani)]
 mod verification {
     use super::*;

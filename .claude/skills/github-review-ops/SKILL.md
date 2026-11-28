@@ -95,3 +95,4 @@ GitHub リポジトリに「Claude Review がレビュー → Review Address が
 - [2026-11-28] Copilot コードレビューを使う場合の注意（GitHub Docs で確認）: Bot の PR のレビュー費用は Organization に直接請求、利用枠不足だと「unable to review」というレビューだけが投稿される、再レビューで解決済みの指摘を繰り返す、PR 側（head）の指示ファイルを読む — 費用を出せないため Claude Review に置き換えた
 - [2026-11-28] WebFetch が「host not allowed」で失敗しても、環境に許可を足した後は curl で読めることがある — docs.github.com
 - [2026-11-28] 前の PR に作業を足す前に、その PR がマージ済みでないか確認する — PR #75 は作成約 1 分後にマージされブランチが削除されていた
+- [2026-11-28] Claude Review のジョブが成功なのにレビューが無いことがあった — `--allowedTools` の `Write(//tmp/**)` は照合されず（ファイルの許可は `Edit(パス)`）、下書きを書けない Claude が投稿を諦めても成功で終わっていた。ジョブの後で投稿を検査する。CI の `permission_denials_count` が 0 でなければ、同じ版の CLI と偽の `gh` で手元で再現して拒否の内容を確かめる

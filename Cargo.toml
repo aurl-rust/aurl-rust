@@ -19,6 +19,10 @@ path = "scripts/version.rs"
 name = "aurl-rust"
 path = "src/main.rs"
 
+# `cargo kani` が付ける cfg(kani)（src/**/verification）を未知の cfg として警告しない
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [dependencies]
 
 reqwest = { version = "0.13", features = ["json", "form", "query"] }

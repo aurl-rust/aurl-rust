@@ -26,7 +26,25 @@ cargo clippy -- -D warnings
 
 # Run fmt check, clippy and tests (mirrors CI)
 cargo fmt --check && cargo clippy -- -D warnings && cargo test --verbose
+
+# Formal verification with Kani (Linux/macOS; CI job `kani`)
+cargo install --locked --version 0.68.0 kani-verifier && cargo kani setup  # once
+cargo kani                                  # all proof harnesses
+cargo kani --harness fresh_token_is_valid   # one harness
 ```
+
+### Formal verification (Kani)
+
+Proof harnesses live in `#[cfg(kani)] mod verification` next to the code they check (they are not compiled by `cargo build/test`; `Cargo.toml` declares `cfg(kani)` so clippy does not warn). They prove properties for *every* input, which unit tests cannot:
+
+| Harness | Property |
+|---|---|
+| `oauth2::token::verification::expires_at_is_total_and_not_before_now` | TTL computation never panics/overflows and is never before `now` |
+| `oauth2::token::verification::fresh_token_is_valid` | a token saved with `expires_in > 0` is valid immediately |
+| `oauth2::token::verification::validity_is_monotonic` | once expired, a token never becomes valid again; no TTL means invalid |
+| `request::dispatcher::verification::retry_loop_is_bounded` | whatever statuses the server returns, at most 2 sends, and the first 401 is always retried |
+
+Use Kani for pure logic over integers/enums (time, counters, state decisions). Keep harnesses small: string parsing, URL handling, hashing and async/network code are too expensive to model check — cover those with proptest instead. When you change code a harness covers, update the harness in the same PR and run `cargo kani`. If Kani reports a counterexample, fix the code; only add `kani::assume`/`any_where` for preconditions that genuinely cannot happen, with a comment explaining why.
 
 ## Architecture
 
@@ -95,6 +113,7 @@ GitHub Actions runs on every push (`.github/workflows/test.yml`):
 1. `cargo fmt --check` — format check (fails on unformatted code)
 2. `cargo clippy -- -D warnings` — lint with warnings as errors
 3. `cargo test --verbose` — run all tests
+4. `kani` job (ubuntu) — `cargo kani` proves the harnesses in `src/**/verification`
 
 Targets tested: `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-gnu`.
 

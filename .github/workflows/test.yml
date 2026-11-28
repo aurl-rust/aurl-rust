@@ -51,3 +51,19 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Check with rust-version
       run: cargo +"$MSRV" check --locked
+
+  # Kani（Rust のモデル検査）で src/**/verification の性質を証明する。
+  # テストが試す数個の値ではなく、すべての入力について成り立つことを確かめる（Linux のみ対応）
+  kani:
+    runs-on: ubuntu-latest
+    env:
+      KANI_VERSION: "0.68.0"
+    steps:
+    - uses: actions/checkout@v4
+    - uses: Swatinem/rust-cache@v2
+    - name: Install Kani
+      run: |
+        cargo install --locked --version "$KANI_VERSION" kani-verifier
+        cargo kani setup
+    - name: Verify
+      run: cargo kani

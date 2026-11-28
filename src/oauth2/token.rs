@@ -207,3 +207,58 @@ mod test {
         assert!(!format!("{}", token(1)).contains("aaaaaa"));
     }
 }
+
+// Kani による検証（`cargo kani`）。テストでは試しきれない「すべての u64」について性質を証明する
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn token_with_ttl(ttl: Option<u64>) -> AccessToken {
+        AccessToken {
+            access_token: String::new(),
+            token_type: String::new(),
+            refresh_token: None,
+            expires_in: 0,
+            scope: None,
+            id_token: None,
+            ttl,
+        }
+    }
+
+    /// 有効期限の計算は panic せず、現在時刻より前にならない（桁あふれしなければ足し算と一致）
+    #[kani::proof]
+    fn expires_at_is_total_and_not_before_now() {
+        let now: u64 = kani::any();
+        let expires_in: u64 = kani::any();
+        let at = expires_at(now, expires_in);
+        assert!(at >= now);
+        if let Some(sum) = now.checked_add(expires_in) {
+            assert_eq!(at, sum);
+        }
+    }
+
+    /// expires_in > 0 で保存した直後のトークンは有効（巨大な値で一周して期限切れにならない）
+    #[kani::proof]
+    fn fresh_token_is_valid() {
+        // now == u64::MAX だけは ttl が now に張り付いて無効になる（Kani の反例）。
+        // 現在時刻（UNIX 秒）がそこに届くことはないので前提として除く
+        let now: u64 = kani::any_where(|n: &u64| *n < u64::MAX);
+        let expires_in: u64 = kani::any_where(|e: &u64| *e > 0);
+        let token = token_with_ttl(Some(expires_at(now, expires_in)));
+        assert!(token.is_valid_at(now));
+    }
+
+    /// ある時刻に有効なら、それより前の時刻でも有効（期限は一度切れたら戻らない）。ttl なしは常に無効
+    #[kani::proof]
+    fn validity_is_monotonic() {
+        let token = token_with_ttl(kani::any());
+        let (t1, t2): (u64, u64) = (kani::any(), kani::any());
+        kani::assume(t1 <= t2);
+        if token.is_valid_at(t2) {
+            assert!(token.is_valid_at(t1));
+        }
+        if token.ttl.is_none() {
+            assert!(!token.is_valid_at(t1));
+        }
+    }
+}

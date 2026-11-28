@@ -60,7 +60,7 @@ src/
 ├── options.rs        # Parses command-line arguments via clap (`Opts` for requests, `InitOpts` for `aurl init`, `Command` picks one by argv[1])
 ├── settings.rs       # Resolves Opts + profile into Settings, and InitOpts into InitSettings (the single place that maps options to behavior)
 ├── paths.rs          # Where files live: config (profiles) and state (tokens, metadata cache). XDG, `AURL_CONFIG_DIR` / `AURL_STATE_DIR`; pure and injectable
-├── fsutil.rs         # `write_private_atomic` (temp file + rename) and `create_private_new` (fails if the file exists, even under concurrent runs; best-effort on filesystems without hard links); both mode 0600
+├── fsutil.rs         # `write_private_atomic` (temp file + rename) and `create_private_new` (fails if the file exists, even under concurrent runs; best-effort on filesystems without hard links); both mode 0600; `warn_if_others_can_access`, called where a profile or a token file is read (no check on Windows)
 ├── host_pattern.rs   # `HostPattern` (exact host, or `*.` for subdomains only), `is_subdomain` and `is_loopback`
 ├── profile.rs        # `ProfileStore`: one TOML file per profile; typed reads (`ProfileData`) and key-level updates that keep comments (`toml_edit`)
 ├── digest.rs         # `sha256_hex`: hex SHA-256 of NUL-separated parts (token fingerprint; metadata cache file names, where a single part is the plain SHA-256)

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use log::warn;
 use toml_edit::{DocumentMut, InlineTable, Item, Value};
 
-use crate::fsutil::{CreateError, create_private_new, write_private_atomic};
+use crate::fsutil::{
+    CreateError, create_private_new, warn_if_others_can_access, write_private_atomic,
+};
 use crate::secret::SecretRef;
 
 #[derive(Debug, PartialEq)]
@@ -329,7 +331,10 @@ impl ProfileStore {
     pub fn read(&self, name: &str) -> Result<Option<ProfileData>, ProfileError> {
         let file = self.file(name)?;
         match fs::read_to_string(&file) {
-            Ok(text) => ProfileData::parse(&text).map(Some),
+            Ok(text) => {
+                warn_if_others_can_access("profile", &file);
+                ProfileData::parse(&text).map(Some)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(ProfileError::Io(format!("{}: {}", file.display(), e))),
         }

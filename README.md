@@ -145,6 +145,12 @@ aurl keeps its files in two places. Both follow the XDG Base Directory conventio
 
 On Windows the defaults are under `%APPDATA%` and `%LOCALAPPDATA%`. Files aurl writes are readable only by you (`0600`).
 
+Outside Windows, when a profile or a token file that aurl reads gives any permission to your group or to other users, aurl warns on stderr with the command to fix it, and goes on. A profile you write by hand is usually `0644`, so run this once:
+
+```
+$ chmod 600 ~/.config/aurl/profiles/dev.toml
+```
+
 > **Breaking change.** The old `~/.aurl/profiles` (INI) and `~/.aurl/token/` are no longer read, and nothing is migrated. Create the profiles again with `aurl init`, or write them in the new format below. Once you no longer need them, delete `~/.aurl/`: it still holds your old client secrets and access tokens in plain text.
 
 ## Quick start: `aurl init`

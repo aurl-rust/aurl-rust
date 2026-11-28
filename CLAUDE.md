@@ -94,7 +94,7 @@ src/
         └── timeout.rs         # Request timeout
 ```
 
-`tests/log_redaction.rs` runs the built binary against a local mock server and fails if any `SECRET-` value reaches stdout or stderr.
+`tests/log_redaction.rs` runs the built binary against a local mock server and fails if a `SECRET-` value reaches the logs or an error message.
 
 **Key design patterns:**
 - Tokio async runtime for all I/O

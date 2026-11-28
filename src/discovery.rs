@@ -267,6 +267,19 @@ async fn fetch(
 mod test {
     use super::*;
     use crate::test_support::{bind, client, serve};
+
+    #[test]
+    fn a_rejected_url_is_reported_without_its_secret_parts() {
+        for url in [
+            "https://idp.example.com/?key=hidden",
+            "https://idp.example.com/#hidden",
+            "http://user:hidden@idp.example.com",
+            "idp.example.com/?key=hidden",
+        ] {
+            let message = candidate_urls(url).unwrap_err().to_string();
+            assert!(!message.contains("hidden"), "{} -> {}", url, message);
+        }
+    }
     use proptest::prelude::*;
     use std::net::TcpListener;
 

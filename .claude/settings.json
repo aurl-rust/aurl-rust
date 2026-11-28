@@ -12,6 +12,12 @@
       "Bash(git log:*)"
     ],
     "deny": [
+      "Read(~/.config/aurl/**)",
+      "Edit(~/.config/aurl/**)",
+      "Read(~/.local/state/aurl/**)",
+      "Edit(~/.local/state/aurl/**)",
+      "Bash(cat ~/.config/aurl/*)",
+      "Bash(cat ~/.local/state/aurl/*)",
       "Read(~/.aurl/**)",
       "Edit(~/.aurl/**)",
       "Bash(cat ~/.aurl/*)"

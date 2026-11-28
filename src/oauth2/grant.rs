@@ -9,6 +9,7 @@ use super::config::{Grant, OAuth2Config};
 use super::pkce::{CHALLENGE_METHOD, Pkce, random_state};
 use super::token::AccessToken;
 use crate::authserver::{AuthCodeServer, Callback};
+use crate::secret::Secret;
 use crate::version;
 
 impl OAuth2Config {
@@ -18,30 +19,47 @@ impl OAuth2Config {
         timeout: Duration,
         callback_port: Option<u16>,
     ) -> Result<AccessToken, AccessTokenError> {
+        // シークレットは、トークンを取りに行くこの時点で初めて解決する（キャッシュが有効なら呼ばれない）。
+        // ブラウザを開く前に解決して、参照が壊れていれば先に失敗させる
+        let client_secret = self
+            .client_secret
+            .as_ref()
+            .map(|r| r.resolve_from_env())
+            .transpose()?;
+        let client_secret = client_secret.as_ref();
         let req = match &self.grant {
-            Grant::Password { username, password } => self.token_request(http).form(&[
-                ("grant_type", "password"),
-                ("scope", self.scopes.as_str()),
-                ("username", username.as_str()),
-                ("password", password.as_str()),
-            ]),
-            Grant::ClientCredentials => self.token_request(http).form(&[
+            Grant::Password { username, password } => {
+                let password = password.resolve_from_env()?;
+                self.token_request(http, client_secret).form(&[
+                    ("grant_type", "password"),
+                    ("scope", self.scopes.as_str()),
+                    ("username", username.as_str()),
+                    ("password", password.expose()),
+                ])
+            }
+            Grant::ClientCredentials => self.token_request(http, client_secret).form(&[
                 ("grant_type", "client_credentials"),
                 ("scope", self.scopes.as_str()),
             ]),
             Grant::AuthorizationCode {
                 auth_endpoint,
                 redirect,
-            } => self.authorization_code_request(http, auth_endpoint, redirect, callback_port)?,
+            } => self.authorization_code_request(
+                http,
+                client_secret,
+                auth_endpoint,
+                redirect,
+                callback_port,
+            )?,
         };
 
         let res = req.timeout(timeout).send().await?.error_for_status()?;
         res.json().await.map_err(AccessTokenError::HttpError)
     }
 
-    fn token_request(&self, http: &Client) -> RequestBuilder {
+    fn token_request(&self, http: &Client, client_secret: Option<&Secret>) -> RequestBuilder {
         http.post(&self.token_endpoint)
-            .basic_auth(&self.client_id, self.client_secret.as_ref())
+            .basic_auth(&self.client_id, client_secret.map(Secret::expose))
             .header(
                 USER_AGENT,
                 self.default_user_agent
@@ -54,6 +72,7 @@ impl OAuth2Config {
     fn authorization_code_request(
         &self,
         http: &Client,
+        client_secret: Option<&Secret>,
         auth_endpoint: &str,
         redirect: &str,
         callback_port: Option<u16>,
@@ -87,7 +106,7 @@ impl OAuth2Config {
 
         // 3. 認可コードをトークンエンドポイントへ送る
         Ok(self
-            .token_request(http)
+            .token_request(http, client_secret)
             .header("content-type", "application/x-www-form-urlencoded")
             .form(&[
                 ("code", code.as_str()),
@@ -160,6 +179,81 @@ fn callback_addr(redirect: &Url) -> Result<(u16, String), AccessTokenError> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::secret::SecretRef;
+    use crate::test_support::{bind, client, serve};
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn client_credentials(token_endpoint: &str, secret: Option<SecretRef>) -> OAuth2Config {
+        OAuth2Config {
+            grant: Grant::ClientCredentials,
+            token_endpoint: token_endpoint.to_string(),
+            client_id: "abc".to_string(),
+            client_secret: secret,
+            scopes: "read".to_string(),
+            default_content_type: None,
+            default_user_agent: None,
+            default_auth_header_template: None,
+        }
+    }
+
+    const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":60}"#;
+
+    #[tokio::test]
+    async fn the_resolved_client_secret_is_sent_as_basic_auth() {
+        let (listener, base) = bind();
+        let received = serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
+        let config = client_credentials(
+            &format!("{}/token", base),
+            Some(SecretRef::Literal("s3cret".to_string())),
+        );
+        let token = config
+            .get_access_token(&client(), TIMEOUT, None)
+            .await
+            .unwrap();
+        assert_eq!(token.access_token, "tok");
+        let requests = received.lock().unwrap();
+        // base64("abc:s3cret")。ヘッダー名は小文字で送られ、値は大文字小文字を区別する
+        assert!(
+            requests[0].contains("authorization: Basic YWJjOnMzY3JldA=="),
+            "{}",
+            requests[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_secret_fails_before_any_request_is_sent() {
+        let (listener, base) = bind();
+        let received = serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
+        // この名前の環境変数は設定されていない
+        let config = client_credentials(
+            &format!("{}/token", base),
+            Some(SecretRef::Env(
+                "AURL_TEST_SECRET_THAT_IS_NOT_SET".to_string(),
+            )),
+        );
+        let err = config
+            .get_access_token(&client(), TIMEOUT, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AccessTokenError::Secret(_)), "{}", err);
+        assert!(err.to_string().contains("AURL_TEST_SECRET_THAT_IS_NOT_SET"));
+        assert!(received.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_secret_is_not_an_error_for_a_public_client() {
+        let (listener, base) = bind();
+        serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
+        let config = client_credentials(&format!("{}/token", base), None);
+        assert!(
+            config
+                .get_access_token(&client(), TIMEOUT, None)
+                .await
+                .is_ok()
+        );
+    }
 
     #[test]
     fn callback_addr_from_redirect() {

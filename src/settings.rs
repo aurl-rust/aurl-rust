@@ -16,6 +16,21 @@
 //! | `--output`                | `output`                     | `Dispatcher`（送信 or curl 出力） |
 //! | `-v, --verbose`           | （`main` でロガーに渡す）    | ロガー                           |
 //!
+//! `aurl init` のオプションは [`InitSettings::resolve`] で変換する。
+//!
+//! | オプション                 | 設定                      | 使う場所                               |
+//! |----------------------------|---------------------------|----------------------------------------|
+//! | `--auth-server`（`--issuer`）| `auth_server`           | ディスカバリ・プロファイルの `auth_server` |
+//! | `-p, --profile`            | `profile`                 | 作成・更新するプロファイル             |
+//! | `--client-id`              | `client_id`               | プロファイルの `client_id`             |
+//! | `--grant`                  | `grant`                   | プロファイルの `grant_type`            |
+//! | `--scopes`                 | `scopes`                  | プロファイルの `scopes`                |
+//! | `--redirect`               | `redirect`                | プロファイルの `redirect`              |
+//! | `--client-secret-env` / `--client-secret-stdin` | `client_secret` | プロファイルの `client_secret` |
+//! | `--username` / `--password-env` | `username` / `password_env` | password grant の `username` / `password` |
+//! | `--timeout`                | `timeout`                 | メタデータの取得                       |
+//! | `-v, --verbose`            | （`main` でロガーに渡す） | ロガー                                 |
+//!
 //! プロファイルから取り込む既定値: `default_user_agent`（→ User-Agent）、
 //! `default_content_type`（→ Content-Type）、`default_auth_header_template`（→ 認証ヘッダー）。
 
@@ -26,9 +41,10 @@ use std::time::Duration;
 use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 
-use crate::oauth2::OAuth2Config;
-use crate::options::Opts;
+use crate::oauth2::{GrantType, OAuth2Config};
+use crate::options::{InitOpts, Opts};
 use crate::output::Type as OutputMode;
+use crate::profile::{ProfileError, is_valid_name};
 use crate::request::AuthHeaderTemplate;
 use crate::version;
 
@@ -63,6 +79,7 @@ pub struct AuthSettings {
 pub enum SettingsError {
     InvalidHeader(String),
     InvalidAuthHeaderTemplate(String),
+    Init(String),
 }
 
 impl Display for SettingsError {
@@ -72,6 +89,7 @@ impl Display for SettingsError {
             SettingsError::InvalidAuthHeaderTemplate(s) => {
                 write!(f, "Invalid auth header template. {}", s)
             }
+            SettingsError::Init(s) => write!(f, "{}", s),
         }
     }
 }
@@ -105,6 +123,84 @@ impl Settings {
             output: opts.output,
         })
     }
+}
+
+/// client_secret の取得元（`aurl init` が書き込む内容）
+#[derive(Debug, Clone, PartialEq)]
+pub enum SecretInput {
+    /// 環境変数の名前。プロファイルには参照だけを書く
+    Env(String),
+    /// 標準入力の 1 行目。プロファイルに平文で書く
+    Stdin,
+}
+
+/// `aurl init` の設定
+#[derive(Debug)]
+pub struct InitSettings {
+    pub profile: String,
+    pub auth_server: String,
+    pub client_id: Option<String>,
+    pub grant: Option<GrantType>,
+    pub scopes: Option<String>,
+    pub redirect: Option<String>,
+    pub client_secret: Option<SecretInput>,
+    pub username: Option<String>,
+    pub password_env: Option<String>,
+    pub timeout: Duration,
+}
+
+impl InitSettings {
+    pub fn resolve(opts: InitOpts) -> Result<InitSettings, SettingsError> {
+        if !is_valid_name(&opts.profile) {
+            return Err(SettingsError::Init(
+                ProfileError::InvalidName(opts.profile).to_string(),
+            ));
+        }
+        let grant = opts
+            .grant
+            .as_deref()
+            .map(|value| {
+                GrantType::parse(value).ok_or_else(|| {
+                    invalid_init(&format!(
+                        "--grant must be authorization_code, client_credentials or password: {}",
+                        value
+                    ))
+                })
+            })
+            .transpose()?;
+        let client_secret = match (opts.client_secret_env, opts.client_secret_stdin) {
+            (Some(name), _) => Some(SecretInput::Env(required("--client-secret-env", name)?)),
+            (None, true) => Some(SecretInput::Stdin),
+            (None, false) => None,
+        };
+        Ok(InitSettings {
+            profile: opts.profile,
+            auth_server: required("--auth-server", opts.auth_server)?,
+            client_id: non_empty("--client-id", opts.client_id)?,
+            grant,
+            scopes: non_empty("--scopes", opts.scopes)?,
+            redirect: non_empty("--redirect", opts.redirect)?,
+            client_secret,
+            username: non_empty("--username", opts.username)?,
+            password_env: non_empty("--password-env", opts.password_env)?,
+            timeout: Duration::from_secs(opts.timeout),
+        })
+    }
+}
+
+fn invalid_init(message: &str) -> SettingsError {
+    SettingsError::Init(message.to_string())
+}
+
+fn required(option: &str, value: String) -> Result<String, SettingsError> {
+    if value.trim().is_empty() {
+        return Err(invalid_init(&format!("{} must not be empty", option)));
+    }
+    Ok(value)
+}
+
+fn non_empty(option: &str, value: Option<String>) -> Result<Option<String>, SettingsError> {
+    value.map(|v| required(option, v)).transpose()
 }
 
 // -H の値とプロファイルの既定値（User-Agent / Content-Type）からヘッダーを作る
@@ -340,5 +436,64 @@ mod test {
             // 既定値は足されず、-H は指定した回数だけ残る（curl と同じく上書きしない）
             prop_assert_eq!(values(&s.request.headers, "content-type"), vec![value.as_str(); n]);
         }
+    }
+
+    fn init(args: &[&str]) -> Result<InitSettings, SettingsError> {
+        let mut argv = vec!["aurl init", "--auth-server", "https://idp.example.com"];
+        argv.extend_from_slice(args);
+        InitSettings::resolve(InitOpts::try_parse_from(argv).unwrap())
+    }
+
+    #[test]
+    fn init_maps_every_option() {
+        let s = init(&[
+            "-p",
+            "dev",
+            "--client-id",
+            "abc",
+            "--grant",
+            "auth",
+            "--scopes",
+            "openid email",
+            "--redirect",
+            "http://localhost:9/cb",
+            "--client-secret-env",
+            "IDP_SECRET",
+            "--timeout",
+            "5",
+        ])
+        .unwrap();
+        assert_eq!(s.profile, "dev");
+        assert_eq!(s.auth_server, "https://idp.example.com");
+        assert_eq!(s.client_id.as_deref(), Some("abc"));
+        assert_eq!(s.grant, Some(GrantType::AuthorizationCode));
+        assert_eq!(s.scopes.as_deref(), Some("openid email"));
+        assert_eq!(s.redirect.as_deref(), Some("http://localhost:9/cb"));
+        assert_eq!(s.client_secret, Some(SecretInput::Env("IDP_SECRET".into())));
+        assert_eq!(s.timeout, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn init_defaults_leave_everything_unset() {
+        let s = init(&[]).unwrap();
+        assert_eq!(s.profile, "default");
+        assert_eq!(s.grant, None);
+        assert_eq!(s.client_secret, None);
+        assert_eq!(
+            init(&["--client-secret-stdin"]).unwrap().client_secret,
+            Some(SecretInput::Stdin)
+        );
+    }
+
+    #[test]
+    fn init_rejects_bad_values() {
+        let message = |args: &[&str]| match init(args) {
+            Err(SettingsError::Init(m)) => m,
+            other => panic!("expected Init, got {:?}", other),
+        };
+        assert!(message(&["-p", "../x"]).contains("Invalid profile name"));
+        assert!(message(&["--grant", "implicit"]).contains("--grant"));
+        assert!(message(&["--client-id", " "]).contains("--client-id"));
+        assert!(message(&["--client-secret-env", ""]).contains("--client-secret-env"));
     }
 }

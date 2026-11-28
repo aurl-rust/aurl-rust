@@ -3,9 +3,12 @@ use clap::Parser;
 use reqwest::Method;
 
 #[derive(Parser, Debug)]
-#[command(arg_required_else_help = true)]
+#[command(
+    arg_required_else_help = true,
+    after_help = "To create a profile from an authorization server's metadata, run `aurl init --help`."
+)]
 pub struct Opts {
-    /// Profile name in ~/.aurl/profiles
+    /// Profile name (a file in the profiles directory, ~/.config/aurl/profiles/<name>.toml by default)
     #[arg(short, long, default_value = "default")]
     pub profile: String,
     /// HTTP method
@@ -36,8 +39,84 @@ pub struct Opts {
     pub callback_port: Option<u16>,
 }
 
-pub fn parse_opts() -> Opts {
-    Opts::parse()
+/// `aurl init` のオプション。メタデータから導けるエンドポイントはプロファイルに書かず、`auth_server` から引く
+#[derive(Parser, Debug)]
+#[command(
+    name = "aurl init",
+    arg_required_else_help = true,
+    about = "Create a profile from an authorization server's metadata, or update an existing one (only the options you pass are changed)"
+)]
+pub struct InitOpts {
+    /// URL of the authorization server (the `issuer` of OpenID Connect), without `/.well-known/...`
+    #[arg(long, alias = "issuer", value_name = "URL")]
+    pub auth_server: String,
+    /// Profile name to create or update
+    #[arg(short, long, default_value = "default")]
+    pub profile: String,
+    /// OAuth2 client id (required when the profile is new)
+    #[arg(long)]
+    pub client_id: Option<String>,
+    /// Grant type: authorization_code, client_credentials or password. Default: authorization_code when the server supports it with PKCE
+    #[arg(long)]
+    pub grant: Option<String>,
+    /// Scopes. Default for a new profile: openid, when the server lists it
+    #[arg(long)]
+    pub scopes: Option<String>,
+    /// Redirect URL for authorization_code. Default for a new profile: http://localhost:8080/callback
+    #[arg(long)]
+    pub redirect: Option<String>,
+    /// Read the client secret from this environment variable when it is needed (writes { env = "NAME" } to the profile)
+    #[arg(long, value_name = "NAME", conflicts_with = "client_secret_stdin")]
+    pub client_secret_env: Option<String>,
+    /// Read the client secret from the first line of stdin and write it to the profile in plain text (the file is readable only by you)
+    #[arg(long)]
+    pub client_secret_stdin: bool,
+    /// User name for the password grant
+    #[arg(long)]
+    pub username: Option<String>,
+    /// Environment variable holding the password for the password grant (writes { env = "NAME" } to the profile)
+    #[arg(long, value_name = "NAME")]
+    pub password_env: Option<String>,
+    /// Print debug logs (to stderr)
+    #[arg(short, long)]
+    pub verbose: bool,
+    /// Timeout in seconds for fetching the metadata
+    #[arg(long, default_value = "30")]
+    pub timeout: u64,
+}
+
+/// コマンドライン全体。`aurl init ...` は初期設定、それ以外はリクエスト
+#[derive(Debug)]
+pub enum Command {
+    Request(Opts),
+    Init(InitOpts),
+}
+
+impl Command {
+    pub fn verbose(&self) -> bool {
+        match self {
+            Command::Request(opts) => opts.verbose,
+            Command::Init(opts) => opts.verbose,
+        }
+    }
+}
+
+pub fn parse_command() -> Command {
+    match try_parse_command(std::env::args().collect()) {
+        Ok(command) => command,
+        Err(e) => e.exit(),
+    }
+}
+
+// `init` は先頭の引数のときだけサブコマンドとして扱う。リクエストは位置引数の URL を取るので、
+// clap のサブコマンドにすると URL と区別できなくなる。`aurl -v init ...` は URL `init` へのリクエストになる
+fn try_parse_command(args: Vec<String>) -> Result<Command, clap::Error> {
+    if args.get(1).map(String::as_str) == Some("init") {
+        let rest = std::iter::once("aurl init".to_string()).chain(args.into_iter().skip(2));
+        InitOpts::try_parse_from(rest).map(Command::Init)
+    } else {
+        Opts::try_parse_from(args).map(Command::Request)
+    }
 }
 
 #[cfg(test)]
@@ -80,5 +159,50 @@ mod test {
         ])
         .unwrap();
         assert_eq!(opts.auth_header_template.as_deref(), Some("x-token=$token"));
+    }
+
+    fn command(args: &[&str]) -> Result<Command, clap::Error> {
+        try_parse_command(args.iter().map(|a| a.to_string()).collect())
+    }
+
+    #[test]
+    fn init_is_a_subcommand_and_everything_else_is_a_request() {
+        assert!(matches!(
+            command(&["aurl", "https://example.com"]),
+            Ok(Command::Request(_))
+        ));
+        let Ok(Command::Init(init)) = command(&[
+            "aurl",
+            "init",
+            "--issuer",
+            "https://idp.example.com",
+            "-p",
+            "dev",
+            "--client-id",
+            "abc",
+        ]) else {
+            panic!("expected init");
+        };
+        assert_eq!(init.auth_server, "https://idp.example.com");
+        assert_eq!(init.profile, "dev");
+        assert_eq!(init.client_id.as_deref(), Some("abc"));
+        assert_eq!(init.timeout, 30);
+    }
+
+    #[test]
+    fn init_requires_the_auth_server_and_rejects_two_secret_sources() {
+        assert!(command(&["aurl", "init", "--client-id", "abc"]).is_err());
+        assert!(
+            command(&[
+                "aurl",
+                "init",
+                "--auth-server",
+                "https://i",
+                "--client-secret-env",
+                "X",
+                "--client-secret-stdin",
+            ])
+            .is_err()
+        );
     }
 }

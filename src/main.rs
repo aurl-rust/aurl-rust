@@ -3,22 +3,30 @@ use std::process::exit;
 
 use log::error;
 
+mod auth_server_store;
 mod authserver;
 mod cli;
+mod discovery;
+mod fsutil;
+mod init;
 mod logger;
 mod oauth2;
 mod options;
 mod output;
+mod paths;
 mod profile;
 mod request;
+mod secret;
 mod settings;
+#[cfg(test)]
+mod test_support;
 mod version;
 
 #[tokio::main]
 async fn main() {
-    let opts = options::parse_opts();
-    logger::init_logger(opts.verbose);
-    match cli::execute(opts).await {
+    let command = options::parse_command();
+    logger::init_logger(command.verbose());
+    match cli::execute(command).await {
         Ok(outcome) => {
             // 本文は標準出力へ（ログやエラーは標準エラー出力）
             let mut stdout = std::io::stdout();

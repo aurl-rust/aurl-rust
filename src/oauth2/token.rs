@@ -1,12 +1,14 @@
 use std::fmt::Display;
 use std::fs;
 use std::fs::File;
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
+
+use crate::fsutil::write_private_atomic;
 
 #[derive(Deserialize, Debug, Serialize)]
 pub struct AccessToken {
@@ -39,14 +41,12 @@ impl AccessToken {
 
 #[derive(Debug)]
 pub enum CacheError {
-    NoHomeDir,
     Io(String),
 }
 
 impl Display for CacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CacheError::NoHomeDir => write!(f, "can not find home directory"),
             CacheError::Io(s) => write!(f, "{}", s),
         }
     }
@@ -62,19 +62,10 @@ impl TokenCache {
         TokenCache { dir }
     }
 
-    /// 既定の保存先 `~/.aurl/token`
-    pub fn user_default() -> Result<TokenCache, CacheError> {
-        let mut dir = dirs::home_dir().ok_or(CacheError::NoHomeDir)?;
-        dir.push(".aurl");
-        dir.push("token");
-        Ok(TokenCache::new(dir))
-    }
-
+    // プロファイル名にはドットが入りうる（`dev.prod`）。`set_extension` だと最後のドット以降が
+    // 置き換わって `dev` と同じファイルになるので、拡張子は文字列で足す
     fn file(&self, profile: &str) -> PathBuf {
-        let mut file = self.dir.clone();
-        file.push(profile);
-        file.set_extension("json");
-        file
+        self.dir.join(format!("{}.json", profile))
     }
 
     /// 有効期限内のトークンがあれば返す
@@ -98,15 +89,11 @@ impl TokenCache {
 
     /// 有効期限を計算して保存する（すでに計算済みならそのまま）
     pub fn save(&self, profile: &str, token: &mut AccessToken) -> Result<(), CacheError> {
-        fs::create_dir_all(&self.dir).map_err(|e| CacheError::Io(e.to_string()))?;
         if token.ttl.is_none() {
             token.ttl = Some(expires_at(now(), token.expires_in));
         }
         let json = serde_json::to_string(token).map_err(|e| CacheError::Io(e.to_string()))?;
-        let mut file =
-            File::create(self.file(profile)).map_err(|e| CacheError::Io(e.to_string()))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| CacheError::Io(e.to_string()))
+        write_private_atomic(&self.file(profile), &json).map_err(CacheError::Io)
     }
 
     pub fn remove(&self, profile: &str) {
@@ -132,7 +119,7 @@ fn now() -> u64 {
 mod test {
     use super::*;
 
-    // テストごとに一時ディレクトリを使い、本物の ~/.aurl には書き込まない
+    // テストごとに一時ディレクトリを使い、本物の設定・状態ディレクトリには書き込まない
     fn temp_cache(name: &str) -> TokenCache {
         let mut dir = std::env::temp_dir();
         dir.push(format!("aurl-test-{}-{}", std::process::id(), name));
@@ -149,6 +136,29 @@ mod test {
             id_token: None,
             ttl: None,
         }
+    }
+
+    #[test]
+    fn profiles_with_dots_in_their_names_do_not_share_a_cache_file() {
+        let cache = TokenCache::new(PathBuf::from("/tmp/aurl-token"));
+        assert_eq!(
+            cache.file("dev.prod"),
+            PathBuf::from("/tmp/aurl-token/dev.prod.json")
+        );
+        assert_ne!(cache.file("dev"), cache.file("dev.prod"));
+        assert_ne!(cache.file("dev.prod"), cache.file("dev.staging"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_tokens_are_readable_only_by_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let cache = temp_cache("private");
+        let mut t = token(3600);
+        cache.save("p", &mut t).unwrap();
+        let mode = fs::metadata(cache.file("p")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        cache.remove("p");
     }
 
     #[test]

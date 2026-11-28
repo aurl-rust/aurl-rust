@@ -3,6 +3,7 @@ use reqwest::{Client, StatusCode};
 
 use crate::oauth2::{AccessTokenError, OAuth2Config, TokenCache};
 use crate::output::{Curl, Output, Type};
+use crate::request::AuthHeaderTemplate;
 use crate::request::error::RequestError;
 use crate::request::follow::send_following_redirects;
 use crate::request::modifier::{RequestModifier, auth_header, body, headers, timeout};
@@ -26,6 +27,16 @@ impl Dispatcher {
         oauth2: &OAuth2Config,
     ) -> Result<Response, RequestError> {
         let spec = &settings.request;
+        if let Some(allowed) = &settings.allowed_hosts {
+            let auth_header_name = settings
+                .auth
+                .header_template
+                .as_ref()
+                .map(AuthHeaderTemplate::name);
+            allowed
+                .check(&spec.url, spec.headers.keys().chain(auth_header_name))
+                .map_err(RequestError::HostNotAllowed)?;
+        }
         let fingerprint = oauth2.fingerprint();
         let mut attempts = 0u8;
         loop {
@@ -121,6 +132,7 @@ mod test {
             default_user_agent: None,
             default_auth_header_template: None,
             default_redirect: Default::default(),
+            allowed_hosts: None,
         }
     }
 
@@ -332,6 +344,7 @@ mod secret_resolution {
             default_user_agent: None,
             default_auth_header_template: None,
             default_redirect: Default::default(),
+            allowed_hosts: None,
         }
     }
 
@@ -417,6 +430,7 @@ mod non_interactive {
             default_user_agent: None,
             default_auth_header_template: None,
             default_redirect: Default::default(),
+            allowed_hosts: None,
         }
     }
 
@@ -517,6 +531,7 @@ mod token_source {
             default_user_agent: None,
             default_auth_header_template: None,
             default_redirect: Default::default(),
+            allowed_hosts: None,
         }
     }
 

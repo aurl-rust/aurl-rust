@@ -37,6 +37,7 @@ pub struct OAuth2Config {
     pub default_user_agent: Option<String>,
     pub default_auth_header_template: Option<String>,
     pub default_redirect: RedirectDefaults,
+    pub allowed_hosts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -190,6 +191,7 @@ impl OAuth2Config {
                 allow: data.redirect_allow.clone(),
                 max_redirects: data.max_redirects,
             },
+            allowed_hosts: data.allowed_hosts.clone(),
         })
     }
 }
@@ -366,6 +368,7 @@ mod test {
             default_user_agent: None,
             default_auth_header_template: None,
             default_redirect: Default::default(),
+            allowed_hosts: None,
         }
     }
 
@@ -428,6 +431,7 @@ mod test {
                 default_user_agent: Some("agent".to_string()),
                 default_auth_header_template: Some("x=$token".to_string()),
                 default_redirect: Default::default(),
+                allowed_hosts: Some(vec!["api.example.com".to_string()]),
                 ..base()
             },
         ];

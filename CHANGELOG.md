@@ -5,6 +5,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Add the profile key `allowed_hosts`: the access token is sent only to the listed hosts, over https (http only for localhost) and without a custom `Host` header
 - Add `--follow-redirects`, `--redirect-allow` and `--max-redirects` (profile keys `redirect_policy`, `redirect_allow`, `max_redirects`) to follow redirects to other origins. The auth header and credential-like `-H` headers are never sent to another origin
 - Redirects of the API request: a loop now stops at the first repeated request, aurl no longer adds a `Referer` header, and a 401 refreshes the token only if the token was sent to the server that answered
 - **Breaking:** rename the command from `aurl-rust` to `aurl` (the crate, the repository and the release archive names are unchanged)

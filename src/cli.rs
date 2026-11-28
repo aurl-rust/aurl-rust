@@ -1097,6 +1097,92 @@ mod test {
         assert!(elsewhere.lock().unwrap().is_empty());
     }
 
+    async fn run_with_allowed_hosts(
+        name: &str,
+        allowed: &str,
+        args: &[&str],
+    ) -> (Result<Outcome, AppError>, ReceivedRequests) {
+        let (listener, base) = bind();
+        let received = serve_with(listener, |r| match r {
+            r if r.starts_with("POST /token ") => Reply::ok(TOKEN),
+            _ => Reply::ok("done"),
+        });
+        let (paths, _dir) = profile_in(name, &base, vec![]);
+        cache_token_endpoint(&paths, &base, &format!("{}/token", base));
+        let file = paths.profiles_dir().join("dev.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{}allowed_hosts = {}\n", text, allowed)).unwrap();
+        let url = format!("{}/api", base);
+        let command = ["aurl", "-p", "dev", "--timeout", "5"];
+        let opts = Opts::try_parse_from(command.iter().chain(args).copied().chain([url.as_str()]))
+            .unwrap();
+        let result = run_request(opts, &paths, clients()).await;
+        (result, received)
+    }
+
+    #[tokio::test]
+    async fn a_host_that_is_not_allowed_gets_no_request_and_no_token_is_requested() {
+        for args in [&[][..], &["--output", "curl"][..]] {
+            let (result, received) =
+                run_with_allowed_hosts("allowed-hosts-refused", "[\"localhost\"]", args).await;
+
+            assert!(
+                matches!(
+                    result,
+                    Err(AppError::RequestError(RequestError::HostNotAllowed(_)))
+                ),
+                "{:?}: {:?}",
+                args,
+                result
+            );
+            assert!(received.lock().unwrap().is_empty(), "{:?}", args);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_allowed_host_gets_the_request_with_the_token() {
+        let (result, received) =
+            run_with_allowed_hosts("allowed-hosts-listed", "[\"127.0.0.1\"]", &[]).await;
+
+        assert_eq!(result.unwrap().body, "done");
+        assert_eq!(count(&received, "GET /api "), 1);
+        assert!(received.lock().unwrap()[1].contains("authorization: Bearer "));
+    }
+
+    #[tokio::test]
+    async fn a_host_header_is_refused_when_hosts_are_limited() {
+        for args in [
+            &["-H", "Host: other.test"][..],
+            &["--auth-header-template", "host=$token"][..],
+        ] {
+            let (result, received) =
+                run_with_allowed_hosts("allowed-hosts-host", "[\"127.0.0.1\"]", args).await;
+
+            assert!(
+                matches!(
+                    result,
+                    Err(AppError::RequestError(RequestError::HostNotAllowed(_)))
+                ),
+                "{:?}: {:?}",
+                args,
+                result
+            );
+            assert!(received.lock().unwrap().is_empty(), "{:?}", args);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_of_allowed_hosts_is_an_error() {
+        let (result, received) = run_with_allowed_hosts("allowed-hosts-empty", "[]", &[]).await;
+
+        assert!(
+            matches!(result, Err(AppError::InvalidOption(_))),
+            "{:?}",
+            result
+        );
+        assert!(received.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn redirect_settings_come_from_the_profile() {
         let (listener, base) = bind();

@@ -34,6 +34,8 @@
 //! プロファイルから取り込む既定値: `default_user_agent`（→ User-Agent）、
 //! `default_content_type`（→ Content-Type）、`default_auth_header_template`（→ 認証ヘッダー）、
 //! `redirect_policy`・`redirect_allow`・`max_redirects`（→ `redirect`）。
+//!
+//! プロファイルだけで決まる設定（CLI では変えられない）: `allowed_hosts`（→ `allowed_hosts`、`Dispatcher`）。
 
 use std::fmt::{self, Debug, Display, Formatter};
 use std::str::FromStr;
@@ -50,7 +52,9 @@ use crate::output::Type as OutputMode;
 use crate::profile::{ProfileError, is_valid_name};
 use crate::redact::{ByteCount, RedactedHeaders, redact_argument, redact_url_str};
 use crate::report::Format;
-use crate::request::{AuthHeaderTemplate, DEFAULT_MAX_REDIRECTS, RedirectPolicy, RedirectScope};
+use crate::request::{
+    AllowedHosts, AuthHeaderTemplate, DEFAULT_MAX_REDIRECTS, RedirectPolicy, RedirectScope,
+};
 use crate::version;
 
 #[derive(Debug)]
@@ -61,6 +65,7 @@ pub struct Settings {
     pub output: OutputMode,
     pub format: Format,
     pub redirect: RedirectPolicy,
+    pub allowed_hosts: Option<AllowedHosts>,
 }
 
 #[derive(Clone)]
@@ -103,6 +108,7 @@ pub enum SettingsError {
     InvalidHeader(String),
     InvalidAuthHeaderTemplate(String),
     InvalidRedirect(String),
+    InvalidAllowedHosts(String),
     Profile(ProfileError),
     Init(String),
 }
@@ -115,6 +121,7 @@ impl Display for SettingsError {
                 write!(f, "Invalid auth header template. {}", s)
             }
             SettingsError::InvalidRedirect(s) => write!(f, "Invalid redirect setting. {}", s),
+            SettingsError::InvalidAllowedHosts(s) => write!(f, "Invalid `allowed_hosts`. {}", s),
             SettingsError::Profile(e) => write!(f, "{}", e),
             SettingsError::Init(s) => write!(f, "{}", s),
         }
@@ -140,8 +147,15 @@ impl Settings {
             &profile.default_redirect,
         )?;
 
+        let allowed_hosts = profile
+            .allowed_hosts
+            .as_deref()
+            .map(resolve_allowed_hosts)
+            .transpose()?;
+
         Ok(Settings {
             redirect,
+            allowed_hosts,
             profile: opts.profile,
             request: RequestSpec {
                 method: opts.request,
@@ -298,6 +312,21 @@ fn resolve_redirect(
     Ok(RedirectPolicy::new(scope, max_redirects))
 }
 
+fn resolve_allowed_hosts(hosts: &[String]) -> Result<AllowedHosts, SettingsError> {
+    let invalid = SettingsError::InvalidAllowedHosts;
+    if hosts.is_empty() {
+        return Err(invalid(
+            "the list is empty: add a host, or remove the key to allow every host".into(),
+        ));
+    }
+    hosts
+        .iter()
+        .map(|host| host.parse())
+        .collect::<Result<_, _>>()
+        .map(AllowedHosts::new)
+        .map_err(|e: HostPatternError| invalid(e.to_string()))
+}
+
 fn resolve_headers(args: &[String], profile: &OAuth2Config) -> Result<HeaderMap, SettingsError> {
     let mut headers = HeaderMap::with_capacity(args.len() + 2);
     for arg in args {
@@ -361,6 +390,7 @@ mod test {
             default_user_agent: None,
             default_auth_header_template: None,
             default_redirect: Default::default(),
+            allowed_hosts: None,
         }
     }
 

@@ -186,6 +186,7 @@ mod test {
             default_user_agent: None,
             default_auth_header_template: None,
             default_redirect: Default::default(),
+            allowed_hosts: None,
         }
     }
 

@@ -43,7 +43,6 @@ impl AuthHeaderTemplate {
         })
     }
 
-    #[cfg(test)]
     pub fn name(&self) -> &HeaderName {
         &self.name
     }

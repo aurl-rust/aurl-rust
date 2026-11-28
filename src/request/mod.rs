@@ -1,3 +1,4 @@
+mod allowed_hosts;
 mod dispatcher;
 mod error;
 mod follow;
@@ -5,6 +6,7 @@ mod modifier;
 mod redirect;
 mod response;
 
+pub use allowed_hosts::AllowedHosts;
 pub use dispatcher::{Clients, Dispatcher};
 pub use error::RequestError;
 pub use modifier::AuthHeaderTemplate;

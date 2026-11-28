@@ -73,6 +73,7 @@ pub struct ProfileData {
     pub redirect_policy: Option<String>,
     pub redirect_allow: Option<Vec<String>>,
     pub max_redirects: Option<usize>,
+    pub allowed_hosts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,10 +94,11 @@ pub enum ProfileKey {
     RedirectPolicy,
     RedirectAllow,
     MaxRedirects,
+    AllowedHosts,
 }
 
 impl ProfileKey {
-    pub const ALL: [ProfileKey; 16] = [
+    pub const ALL: [ProfileKey; 17] = [
         ProfileKey::AuthServer,
         ProfileKey::GrantType,
         ProfileKey::ClientId,
@@ -113,6 +115,7 @@ impl ProfileKey {
         ProfileKey::RedirectPolicy,
         ProfileKey::RedirectAllow,
         ProfileKey::MaxRedirects,
+        ProfileKey::AllowedHosts,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -133,6 +136,7 @@ impl ProfileKey {
             ProfileKey::RedirectPolicy => "redirect_policy",
             ProfileKey::RedirectAllow => "redirect_allow",
             ProfileKey::MaxRedirects => "max_redirects",
+            ProfileKey::AllowedHosts => "allowed_hosts",
         }
     }
 }
@@ -166,6 +170,7 @@ impl ProfileData {
             redirect_policy: string(ProfileKey::RedirectPolicy)?,
             redirect_allow: string_list_field(&doc, ProfileKey::RedirectAllow)?,
             max_redirects: count_field(&doc, ProfileKey::MaxRedirects)?,
+            allowed_hosts: string_list_field(&doc, ProfileKey::AllowedHosts)?,
         })
     }
 }
@@ -440,6 +445,29 @@ mod test {
             "max_redirects = -1",
             "max_redirects = \"5\"",
         ] {
+            assert!(
+                matches!(
+                    ProfileData::parse(text),
+                    Err(ProfileError::InvalidField { .. })
+                ),
+                "{}",
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn parse_reads_allowed_hosts() {
+        let data = ProfileData::parse("allowed_hosts = [\"a.test\", \"*.b.test\"]\n").unwrap();
+        assert_eq!(
+            data.allowed_hosts,
+            Some(vec!["a.test".to_string(), "*.b.test".to_string()])
+        );
+    }
+
+    #[test]
+    fn parse_rejects_allowed_hosts_that_are_not_a_list_of_strings() {
+        for text in ["allowed_hosts = \"a.test\"", "allowed_hosts = [1]"] {
             assert!(
                 matches!(
                     ProfileData::parse(text),

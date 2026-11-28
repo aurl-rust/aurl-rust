@@ -54,6 +54,22 @@ To create a profile from an authorization server's metadata, run `aurl init --he
 - HTTPS certificates are verified with the OS certificate store (rustls). To trust an additional CA, add it to the OS store (on Linux, `SSL_CERT_FILE` also works).
 - Exit status: `0` success, `1` error (profile, option, authorization, network), `22` HTTP status 400 or above (same as `curl --fail`).
 
+### Secrets in logs and errors
+
+The logs of `-v`, and the error messages about options and HTTP requests, hide these as `<redacted>`:
+
+- the values of `-H` in the list of options, and of headers whose name suggests a credential (`Authorization`, `Cookie`, `Set-Cookie`, or a name containing `auth`, `token`, `secret`, `key`, `password` or `credential`) in the response
+- the value part of `--auth-header-template`
+- the user info, the query values and the fragment of URLs (also in the `Location` response header)
+
+The body given with `-d` is shown only as its size. Header names, URL paths and query keys stay visible, and so do the values of other response headers, so read a log before you share it.
+
+These outputs contain secrets by design:
+
+- `--output curl` prints the token, the headers and the body, so that the command can be run as is.
+- `--json` prints the response headers (`Set-Cookie` included) as received, because they are part of the result.
+- With `authorization_code`, aurl prints the authorization URL even without `-v`, so that you can open it yourself when no browser starts. Its `state` and `code_challenge` are not enough to get a token: that needs the `code_verifier`, which is never printed.
+
 ## Files
 
 aurl keeps its files in two places. Both follow the XDG Base Directory convention.
@@ -105,7 +121,7 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 
 ### Token cache
 
-aurl keeps the access token of each profile and reuses it until it expires. The token is reused only while the token endpoint, `client_id`, `username` (for the `password` grant), `grant_type` (aliases are treated as the same value) and `scopes` stay the same. The token endpoint counts as the one aurl really uses, so an explicit `auth_server_token_endpoint` and the same URL taken from the metadata are the same. If you change one of them, for example by running `aurl init --client-id ...` or `aurl init --auth-server ...` for a different server, aurl requests a new token. Changing the client secret, the redirect URL or the default headers does not. Token files made by earlier versions have no such mark and are ignored.
+aurl keeps the access token of each profile and reuses it until 30 seconds before it expires; from then on it requests a new token. So a token whose `expires_in` is 30 seconds or less is used once and requested again for the next command. A token response without `expires_in` (it is optional in [RFC 6749 §5.1](https://datatracker.ietf.org/doc/html/rfc6749#section-5.1)) is used for that request but not cached, and aurl says so on stderr. `expires_in` may be a number or a numeric string (`"3600"`); a value that is not a whole number of seconds is an error. The token is reused only while the token endpoint, `client_id`, `username` (for the `password` grant), `grant_type` (aliases are treated as the same value) and `scopes` stay the same. The token endpoint counts as the one aurl really uses, so an explicit `auth_server_token_endpoint` and the same URL taken from the metadata are the same. If you change one of them, for example by running `aurl init --client-id ...` or `aurl init --auth-server ...` for a different server, aurl requests a new token. Changing the client secret, the redirect URL or the default headers does not. Token files made by earlier versions have no such mark and are ignored.
 
 ### Secrets
 

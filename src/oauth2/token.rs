@@ -1,31 +1,42 @@
-use std::fmt::Display;
+use std::fmt::{Debug, Display};
 use std::fs;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, ErrorKind};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use log::{debug, warn};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::fsutil::write_private_atomic;
 
-#[derive(Deserialize, Debug, Serialize)]
+const EXPIRY_LEEWAY_SECS: u64 = 30;
+
+#[derive(Deserialize, Serialize)]
 pub struct AccessToken {
     pub access_token: String,
     token_type: String,
     refresh_token: Option<String>,
-    expires_in: u64,
+    #[serde(default, deserialize_with = "expires_in_seconds")]
+    expires_in: Option<u64>,
     scope: Option<String>,
     id_token: Option<String>,
     ttl: Option<u64>,
+}
+
+impl Debug for AccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(self, f)
+    }
 }
 
 impl Display for AccessToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "AccessToken {{ token_type: {}, expires_in: {}, scope: {:?} }}",
+            "AccessToken {{ token_type: {}, expires_in: {:?}, scope: {:?} }}",
             self.token_type, self.expires_in, self.scope
         )
     }
@@ -33,8 +44,22 @@ impl Display for AccessToken {
 
 impl AccessToken {
     fn is_valid_at(&self, now: u64) -> bool {
-        self.ttl.map(|ttl| ttl > now).unwrap_or(false)
+        self.ttl
+            .is_some_and(|ttl| now.saturating_add(EXPIRY_LEEWAY_SECS) < ttl)
     }
+}
+
+fn expires_in_seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let seconds = match &value {
+        Value::Null => return Ok(None),
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    };
+    seconds.map(Some).ok_or_else(|| {
+        D::Error::custom(format!("expires_in is not a number of seconds: {}", value))
+    })
 }
 
 #[derive(Debug)]
@@ -107,7 +132,14 @@ impl TokenCache {
         token: &mut AccessToken,
     ) -> Result<(), CacheError> {
         if token.ttl.is_none() {
-            token.ttl = Some(expires_at(now(), token.expires_in));
+            let Some(expires_in) = token.expires_in else {
+                warn!(
+                    "the token response has no expires_in. the token is not cached: {}",
+                    profile
+                );
+                return Ok(());
+            };
+            token.ttl = Some(expires_at(now(), expires_in));
         }
         let json = serde_json::to_string(&StoredTokenRef { fingerprint, token })
             .map_err(|e| CacheError::Io(e.to_string()))?;
@@ -115,8 +147,9 @@ impl TokenCache {
     }
 
     pub fn remove(&self, profile: &str) {
-        if let Err(e) = fs::remove_file(self.file(profile)) {
-            warn!("can not remove cache: {}", e);
+        match fs::remove_file(self.file(profile)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => warn!("can not remove cache: {}", e),
+            _ => {}
         }
     }
 }
@@ -147,7 +180,7 @@ mod test {
             access_token: "aaaaaa".to_string(),
             token_type: "bearer".to_string(),
             refresh_token: None,
-            expires_in,
+            expires_in: Some(expires_in),
             scope: Some("root".to_string()),
             id_token: None,
             ttl: None,
@@ -257,9 +290,122 @@ mod test {
         assert!(text.contains("\"access_token\":\"aaaaaa\""));
     }
 
+    fn response(expires_in: &str) -> Result<AccessToken, serde_json::Error> {
+        serde_json::from_str(&format!(
+            r#"{{"access_token":"aaaaaa","token_type":"bearer"{}}}"#,
+            expires_in
+        ))
+    }
+
     #[test]
-    fn display_does_not_leak_token() {
+    fn expires_in_may_be_omitted_or_null() {
+        assert!(response("").is_ok());
+        assert!(response(r#","expires_in":null"#).is_ok());
+    }
+
+    #[test]
+    fn expires_in_may_be_a_numeric_string() {
+        let (cache, _dir) = temp_cache("numeric-string");
+        let mut t = response(r#","expires_in":"3600""#).unwrap();
+        let before = now();
+        cache.save("p", "fp", &mut t).unwrap();
+        let ttl = t.ttl.unwrap();
+        assert!((before + 3600..=now() + 3600).contains(&ttl), "{}", ttl);
+    }
+
+    #[test]
+    fn an_expires_in_that_is_not_a_number_of_seconds_is_an_error() {
+        for value in [
+            r#""soon""#,
+            r#""""#,
+            r#""-1""#,
+            "-1",
+            "1.5",
+            "true",
+            "[]",
+            "{}",
+        ] {
+            let parsed = response(&format!(r#","expires_in":{}"#, value));
+            let error = parsed.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(error.contains("expires_in"), "{}: {:?}", value, error);
+        }
+    }
+
+    #[test]
+    fn a_token_without_expires_in_is_not_saved() {
+        let (cache, _dir) = temp_cache("no-expiry");
+        let mut t = response("").unwrap();
+        cache.save("p", "fp", &mut t).unwrap();
+        assert!(!cache.file("p").exists());
+        assert!(cache.load("p", "fp").is_none());
+    }
+
+    #[test]
+    fn a_token_is_invalid_within_30_seconds_of_its_expiry() {
+        let mut t = token(3600);
+        t.ttl = Some(1000);
+        assert!(t.is_valid_at(969));
+        assert!(!t.is_valid_at(970));
+        assert!(!t.is_valid_at(999));
+        assert!(!t.is_valid_at(u64::MAX));
+    }
+
+    #[test]
+    fn a_cache_file_with_a_numeric_expires_in_and_a_ttl_is_loaded() {
+        let (cache, _dir) = temp_cache("existing-file");
+        fs::create_dir_all(&cache.dir).unwrap();
+        let file = format!(
+            r#"{{"fingerprint":"fp","access_token":"aaaaaa","token_type":"bearer","refresh_token":null,"expires_in":3600,"scope":null,"id_token":null,"ttl":{}}}"#,
+            now() + 3600
+        );
+        fs::write(cache.file("p"), file).unwrap();
+        assert_eq!(cache.load("p", "fp").unwrap().access_token, "aaaaaa");
+    }
+
+    #[test]
+    fn display_and_debug_do_not_leak_token() {
         assert!(!format!("{}", token(1)).contains("aaaaaa"));
+        assert!(!format!("{:?}", token(1)).contains("aaaaaa"));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    fn parse(expires_in: Value) -> Result<Option<u64>, String> {
+        serde_json::from_value::<AccessToken>(json!({
+            "access_token": "a",
+            "token_type": "bearer",
+            "expires_in": expires_in,
+        }))
+        .map(|t| t.expires_in)
+        .map_err(|e| e.to_string())
+    }
+
+    proptest! {
+        #[test]
+        fn a_number_and_its_string_mean_the_same_seconds(n in any::<u64>()) {
+            prop_assert_eq!(parse(json!(n)), Ok(Some(n)));
+            prop_assert_eq!(parse(json!(n.to_string())), Ok(Some(n)));
+        }
+
+        #[test]
+        fn a_string_with_a_non_digit_is_an_error(s in "\\PC*[a-zA-Z .,:_-]\\PC*") {
+            let error = parse(json!(s)).err().unwrap_or_default();
+            prop_assert!(error.contains("expires_in"), "{:?}", error);
+        }
+
+        #[test]
+        fn a_negative_or_fractional_number_is_an_error(
+            negative in i64::MIN..0,
+            fraction in 0u32..1_000_000,
+        ) {
+            prop_assert!(parse(json!(negative)).is_err());
+            prop_assert!(parse(json!(f64::from(fraction) + 0.5)).is_err());
+        }
     }
 }
 
@@ -272,7 +418,7 @@ mod verification {
             access_token: String::new(),
             token_type: String::new(),
             refresh_token: None,
-            expires_in: 0,
+            expires_in: None,
             scope: None,
             id_token: None,
             ttl,
@@ -290,15 +436,26 @@ mod verification {
         }
     }
 
-    /// expires_in > 0 で保存した直後のトークンは有効（巨大な値で一周して期限切れにならない）
     #[kani::proof]
     fn fresh_token_is_valid() {
-        // now == u64::MAX だけは ttl が now に張り付いて無効になる（Kani の反例）。
+        // now >= u64::MAX - leeway では、飽和した ttl が now + leeway を超えられず無効になる。
         // 現在時刻（UNIX 秒）がそこに届くことはないので前提として除く
-        let now: u64 = kani::any_where(|n: &u64| *n < u64::MAX);
-        let expires_in: u64 = kani::any_where(|e: &u64| *e > 0);
+        let now: u64 = kani::any_where(|n: &u64| *n < u64::MAX - EXPIRY_LEEWAY_SECS);
+        let expires_in: u64 = kani::any();
         let token = token_with_ttl(Some(expires_at(now, expires_in)));
-        assert!(token.is_valid_at(now));
+        if expires_in > EXPIRY_LEEWAY_SECS {
+            assert!(token.is_valid_at(now));
+        }
+    }
+
+    #[kani::proof]
+    fn short_lived_token_is_never_reused() {
+        let now: u64 = kani::any();
+        let expires_in: u64 = kani::any();
+        let token = token_with_ttl(Some(expires_at(now, expires_in)));
+        if expires_in <= EXPIRY_LEEWAY_SECS {
+            assert!(!token.is_valid_at(now));
+        }
     }
 
     /// ある時刻に有効なら、それより前の時刻でも有効（期限は一度切れたら戻らない）。ttl なしは常に無効

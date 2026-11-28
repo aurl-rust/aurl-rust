@@ -5,11 +5,16 @@ use crate::oauth2::{AccessTokenError, OAuth2Config, TokenCache};
 use crate::output::{Curl, Output, Type};
 use crate::request::error::RequestError;
 use crate::request::modifier::{RequestModifier, auth_header, body, headers, timeout};
-use crate::request::response::{Response, TokenSource};
+use crate::request::response::{Response, TokenSource, describe};
 use crate::settings::Settings;
 
+pub struct Clients {
+    pub internal: Client,
+    pub api: Client,
+}
+
 pub struct Dispatcher {
-    pub client: Client,
+    pub clients: Clients,
     pub cache: TokenCache,
 }
 
@@ -30,7 +35,11 @@ impl Dispatcher {
                 }
                 None => {
                     let issued = oauth2
-                        .get_access_token(&self.client, spec.timeout, settings.auth.callback_port)
+                        .get_access_token(
+                            &self.clients.internal,
+                            spec.timeout,
+                            settings.auth.callback_port,
+                        )
                         .await
                         .map_err(RequestError::OAuth)?;
                     (issued, TokenSource::Issued)
@@ -42,7 +51,10 @@ impl Dispatcher {
                 .save(&settings.profile, &fingerprint, &mut token)
                 .unwrap_or_else(|err| warn!("can not save cache. {}", err));
 
-            let mut req = self.client.request(spec.method.clone(), spec.url.clone());
+            let mut req = self
+                .clients
+                .api
+                .request(spec.method.clone(), spec.url.clone());
             req = headers(spec.headers.clone()).apply(req)?;
             req = auth_header(token.access_token, settings.auth.header_template.clone())
                 .apply(req)?;
@@ -52,13 +64,13 @@ impl Dispatcher {
             match &settings.output {
                 Type::Curl => {
                     return Ok(Response::SnippetGenerated {
-                        snippet: Curl::output(&req.build().map_err(RequestError::Http)?),
+                        snippet: Curl::output(&req.build()?),
                         token: source,
                     });
                 }
                 Type::None => {
-                    let res = req.send().await.map_err(RequestError::Http)?;
-                    debug!("{:?}", res);
+                    let res = req.send().await?;
+                    debug!("{}", describe(&res));
                     attempts += 1;
                     if should_refresh_token(res.status(), attempts) {
                         self.cache.remove(&settings.profile);
@@ -86,8 +98,9 @@ mod test {
     use crate::oauth2::Grant;
     use crate::options::Opts;
     use crate::secret::SecretRef;
-    use crate::test_support::{TempDir, bind, client, serve};
+    use crate::test_support::{TempDir, bind, clients, serve};
     use clap::Parser;
+    use std::time::SystemTime;
 
     const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
 
@@ -116,7 +129,7 @@ mod test {
         );
         let dir = TempDir::new("dispatcher-fingerprint");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let token_requests = || {
@@ -146,6 +159,127 @@ mod test {
         assert_eq!(token_requests(), 2);
     }
 
+    async fn send_twice(name: &str, token_response: &str) -> (Vec<String>, bool) {
+        let (listener, base) = bind();
+        let received = serve(
+            listener,
+            vec![
+                ("/token".into(), 200, token_response.into()),
+                ("/api".into(), 200, "{}".into()),
+            ],
+        );
+        let dir = TempDir::new(name);
+        let dispatcher = Dispatcher {
+            clients: clients(),
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+        let config = config(&format!("{}/token", base), "client-a");
+        for _ in 0..2 {
+            let opts =
+                Opts::try_parse_from(["aurl", "-p", "dev", &format!("{}/api", base)]).unwrap();
+            let settings = Settings::resolve(opts, &config).unwrap();
+            dispatcher.send(&settings, &config).await.unwrap();
+        }
+        let requests = received.lock().unwrap().clone();
+        (requests, dir.path().join("dev.json").exists())
+    }
+
+    fn request_lines(requests: &[String]) -> Vec<&str> {
+        requests.iter().filter_map(|r| r.lines().next()).collect()
+    }
+
+    const FETCH_EVERY_TIME: [&str; 4] = [
+        "POST /token HTTP/1.1",
+        "GET /api HTTP/1.1",
+        "POST /token HTTP/1.1",
+        "GET /api HTTP/1.1",
+    ];
+
+    #[tokio::test]
+    async fn a_token_without_expires_in_is_used_but_never_cached() {
+        let (requests, cached) = send_twice(
+            "dispatcher-no-expiry",
+            r#"{"access_token":"tok","token_type":"bearer"}"#,
+        )
+        .await;
+        assert_eq!(request_lines(&requests), FETCH_EVERY_TIME);
+        assert!(requests[1].contains("authorization: Bearer tok"));
+        assert!(!cached);
+    }
+
+    #[tokio::test]
+    async fn a_token_with_a_numeric_string_expires_in_is_cached() {
+        let (requests, cached) = send_twice(
+            "dispatcher-string-expiry",
+            r#"{"access_token":"tok","token_type":"bearer","expires_in":"3600"}"#,
+        )
+        .await;
+        assert_eq!(
+            request_lines(&requests),
+            [
+                "POST /token HTTP/1.1",
+                "GET /api HTTP/1.1",
+                "GET /api HTTP/1.1"
+            ]
+        );
+        assert!(cached);
+    }
+
+    #[tokio::test]
+    async fn a_short_lived_token_is_used_once_without_requesting_it_again_first() {
+        let (requests, _) = send_twice(
+            "dispatcher-short-lived",
+            r#"{"access_token":"tok","token_type":"bearer","expires_in":30}"#,
+        )
+        .await;
+        assert_eq!(request_lines(&requests), FETCH_EVERY_TIME);
+        assert!(requests[1].contains("authorization: Bearer tok"));
+    }
+
+    #[tokio::test]
+    async fn a_cached_token_about_to_expire_is_replaced_before_the_request() {
+        let (listener, base) = bind();
+        let received = serve(
+            listener,
+            vec![
+                ("/token".into(), 200, TOKEN.into()),
+                ("/api".into(), 200, "{}".into()),
+            ],
+        );
+        let dir = TempDir::new("dispatcher-leeway");
+        let config = config(&format!("{}/token", base), "client-a");
+        let expires_soon = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 20;
+        std::fs::create_dir_all(dir.path()).unwrap();
+        std::fs::write(
+            dir.path().join("dev.json"),
+            format!(
+                r#"{{"fingerprint":"{}","access_token":"old","token_type":"bearer","expires_in":3600,"ttl":{}}}"#,
+                config.fingerprint(),
+                expires_soon
+            ),
+        )
+        .unwrap();
+        let dispatcher = Dispatcher {
+            clients: clients(),
+            cache: TokenCache::new(dir.path().to_path_buf()),
+        };
+        let opts = Opts::try_parse_from(["aurl", "-p", "dev", &format!("{}/api", base)]).unwrap();
+        let settings = Settings::resolve(opts, &config).unwrap();
+
+        dispatcher.send(&settings, &config).await.unwrap();
+
+        let requests = received.lock().unwrap();
+        assert_eq!(
+            request_lines(&requests),
+            ["POST /token HTTP/1.1", "GET /api HTTP/1.1"]
+        );
+        assert!(requests[1].contains("authorization: Bearer tok"));
+    }
+
     #[test]
     fn refresh_on_first_unauthorized() {
         assert!(should_refresh_token(StatusCode::UNAUTHORIZED, 1));
@@ -169,7 +303,7 @@ mod secret_resolution {
     use crate::oauth2::{AccessTokenError, Grant};
     use crate::options::Opts;
     use crate::secret::SecretRef;
-    use crate::test_support::{ReceivedRequests, TempDir, bind, client, serve};
+    use crate::test_support::{ReceivedRequests, TempDir, bind, clients, serve};
     use clap::Parser;
 
     const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
@@ -219,7 +353,7 @@ mod secret_resolution {
         );
         let dir = TempDir::new("secret-resolution");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
 
@@ -253,7 +387,7 @@ mod non_interactive {
     use crate::oauth2::{AccessTokenError, Grant};
     use crate::options::Opts;
     use crate::secret::SecretRef;
-    use crate::test_support::{TempDir, bind, client, serve};
+    use crate::test_support::{TempDir, bind, clients, serve};
     use clap::Parser;
     use std::time::Duration;
 
@@ -301,7 +435,7 @@ mod non_interactive {
         let received = serve(listener, vec![("/api".into(), 200, "{}".into())]);
         let dir = TempDir::new("non-interactive-browser");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let config = config(browser_grant(&base), &base);
@@ -331,7 +465,7 @@ mod non_interactive {
         );
         let dir = TempDir::new("non-interactive-machine");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let config = config(Grant::ClientCredentials, &base);
@@ -353,7 +487,7 @@ mod token_source {
     use crate::options::Opts;
     use crate::request::response::TokenSource;
     use crate::secret::SecretRef;
-    use crate::test_support::{TempDir, bind, client, serve};
+    use crate::test_support::{TempDir, bind, clients, serve};
     use clap::Parser;
 
     const TOKEN: &str = r#"{"access_token":"tok","token_type":"bearer","expires_in":3600}"#;
@@ -401,7 +535,7 @@ mod token_source {
         );
         let dir = TempDir::new("token-source");
         let dispatcher = Dispatcher {
-            client: client(),
+            clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
         };
         let config = config(&base);

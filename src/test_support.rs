@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use reqwest::Client;
 
+use crate::request::Clients;
+
 pub type ReceivedRequests = Arc<Mutex<Vec<String>>>;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -42,7 +44,50 @@ pub fn bind() -> (TcpListener, String) {
     (listener, format!("http://127.0.0.1:{}", port))
 }
 
+pub struct Reply {
+    status: u16,
+    location: Option<String>,
+    body: String,
+}
+
+impl Reply {
+    pub fn ok(body: &str) -> Reply {
+        Reply {
+            status: 200,
+            location: None,
+            body: body.to_string(),
+        }
+    }
+
+    pub fn redirect(status: u16, location: &str) -> Reply {
+        Reply {
+            status,
+            location: Some(location.to_string()),
+            body: String::new(),
+        }
+    }
+}
+
 pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) -> ReceivedRequests {
+    serve_with(listener, move |request| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        let (status, body) = routes
+            .iter()
+            .find(|(p, _, _)| p == path)
+            .map(|(_, s, b)| (*s, b.clone()))
+            .unwrap_or((404, "not found".to_string()));
+        Reply {
+            status,
+            location: None,
+            body,
+        }
+    })
+}
+
+pub fn serve_with(
+    listener: TcpListener,
+    answer: impl Fn(&str) -> Reply + Send + 'static,
+) -> ReceivedRequests {
     let received = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&received);
     std::thread::spawn(move || {
@@ -54,17 +99,17 @@ pub fn serve(listener: TcpListener, routes: Vec<(String, u16, String)>) -> Recei
             if let Ok(mut log) = record.lock() {
                 log.push(request.clone());
             }
-            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
-            let (status, body) = routes
-                .iter()
-                .find(|(p, _, _)| *p == path)
-                .map(|(_, s, b)| (*s, b.clone()))
-                .unwrap_or((404, "not found".to_string()));
+            let reply = answer(&request);
+            let location = reply
+                .location
+                .map(|l| format!("Location: {}\r\n", l))
+                .unwrap_or_default();
             let response = format!(
-                "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                status,
-                body.len(),
-                body
+                "HTTP/1.1 {} X\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.status,
+                location,
+                reply.body.len(),
+                reply.body
             );
             let _ = stream.write_all(response.as_bytes());
         }
@@ -77,4 +122,11 @@ pub fn client() -> Client {
         .no_proxy()
         .build()
         .expect("build a client")
+}
+
+pub fn clients() -> Clients {
+    Clients {
+        internal: client(),
+        api: client(),
+    }
 }

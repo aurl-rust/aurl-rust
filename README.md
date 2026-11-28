@@ -49,6 +49,7 @@ Options:
 ```
 
 - The response body (or the curl command with `--output curl`) is written to stdout. Logs and errors are written to stderr.
+- HTTPS certificates are verified with the OS certificate store (rustls). To trust an additional CA, add it to the OS store (on Linux, `SSL_CERT_FILE` also works).
 - Exit status: `0` success, `1` error (profile, option, authorization, network), `22` HTTP status 400 or above (same as `curl --fail`).
 
 ## Profile

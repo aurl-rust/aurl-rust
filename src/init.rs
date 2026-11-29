@@ -11,6 +11,7 @@ use crate::oauth2::GrantType;
 use crate::profile::{Change, ProfileData, ProfileError, ProfileKey, ProfileStore};
 use crate::registration::{RegistrationError, RegistrationRequest, register};
 use crate::secret::SecretRef;
+use crate::secret::toml::{Arguments, Masking, masked};
 use crate::settings::{InitSettings, SecretInput};
 
 pub const DEFAULT_REDIRECT: &str = "http://localhost:8080/callback";
@@ -402,21 +403,13 @@ fn quote(value: &str) -> String {
     Value::from(value).to_string().trim().to_string()
 }
 
+const MASKING: Masking = Masking {
+    literal: "\"***\"",
+    arguments: Arguments::Each("\"***\""),
+};
+
 fn describe_secret(secret: &SecretRef) -> String {
-    match secret {
-        SecretRef::Literal(_) => quote("***"),
-        SecretRef::Env(name) => format!("{{ env = {} }}", quote(name)),
-        SecretRef::Keychain(item) => format!(
-            "{{ keychain = {{ service = {}, account = {} }} }}",
-            quote(item.service()),
-            quote(item.account())
-        ),
-        SecretRef::Command(line) => {
-            let args = line.args().iter().map(|_| quote("***"));
-            let words: Vec<String> = std::iter::once(quote(line.program())).chain(args).collect();
-            format!("{{ cmd = [{}] }}", words.join(", "))
-        }
-    }
+    masked(secret, MASKING)
 }
 
 fn describe(name: &str, created: bool, data: &ProfileData) -> String {

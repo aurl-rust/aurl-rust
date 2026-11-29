@@ -2,6 +2,8 @@ use std::fmt::{self, Display};
 use std::time::Duration;
 
 use crate::command::{CommandFailure, output_of, single_line, within};
+pub mod toml;
+
 use crate::keychain::{KeychainFailure, KeychainItem, OsKeychain, SecretStore, registration_hint};
 
 #[derive(Clone, PartialEq)]

@@ -1,7 +1,7 @@
 aurl-rust
 ====
 
-**OAuth2 for agents and scripts: sign in once, then call APIs without handling tokens.**
+**curl for OAuth2.** It signs in and keeps the token for you, so people, scripts and AI agents call protected APIs as easily as any other.
 
 ## Concept
 

@@ -9,6 +9,7 @@ use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, cross_origin_endpoints, discover};
 use crate::oauth2::GrantType;
 use crate::profile::{Change, ProfileData, ProfileError, ProfileKey, ProfileStore};
+use crate::registration::{RegistrationError, RegistrationRequest, register};
 use crate::secret::SecretRef;
 use crate::settings::{InitSettings, SecretInput};
 
@@ -18,6 +19,7 @@ pub const DEFAULT_REDIRECT: &str = "http://localhost:8080/callback";
 pub enum InitError {
     Discovery(DiscoveryError),
     Profile(ProfileError),
+    Registration(RegistrationError),
     Invalid(String),
 }
 
@@ -26,6 +28,7 @@ impl Display for InitError {
         match self {
             InitError::Discovery(e) => write!(f, "{}", e),
             InitError::Profile(e) => write!(f, "{}", e),
+            InitError::Registration(e) => write!(f, "{}", e),
             InitError::Invalid(s) => write!(f, "{}", s),
         }
     }
@@ -71,7 +74,7 @@ fn warn_without_pkce(grant: GrantType, metadata: &AuthServerMetadata, warnings: 
 }
 
 fn unsupported_grant(grant: GrantType, metadata: &AuthServerMetadata) -> Option<String> {
-    (!metadata.supports_grant(grant.as_str())).then(|| {
+    (!metadata.supports_grant(grant.metadata_name())).then(|| {
         format!(
             "the server does not list {} in grant_types_supported (supported: {})",
             grant.as_str(),
@@ -122,6 +125,35 @@ fn choose_grant(
     }
 }
 
+pub fn registration_request(
+    settings: &InitSettings,
+    metadata: &AuthServerMetadata,
+    existing: Option<&ProfileData>,
+) -> Result<RegistrationRequest, InitError> {
+    if existing.is_some_and(|e| e.client_id.is_some()) {
+        return Err(invalid(
+            "the profile already has a client_id; --register would leave the registered client unused. Remove client_id from the profile first",
+        ));
+    }
+    let grant = choose_grant(settings, metadata, existing, &mut Vec::new())?.grant();
+    let redirect = (grant == GrantType::AuthorizationCode).then(|| {
+        settings
+            .redirect
+            .clone()
+            .or_else(|| existing.and_then(|e| e.redirect.clone()))
+            .unwrap_or_else(|| DEFAULT_REDIRECT.to_string())
+    });
+    Ok(RegistrationRequest {
+        grant_type: grant.metadata_name(),
+        redirect_uri: redirect,
+        scope: settings
+            .scopes
+            .clone()
+            .or_else(|| existing.and_then(|e| e.scopes.clone())),
+        confidential: matches!(grant, GrantType::ClientCredentials | GrantType::Password),
+    })
+}
+
 pub fn plan(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
@@ -137,6 +169,11 @@ pub fn plan(
     }
     if grant == GrantType::AuthorizationCode && metadata.authorization_endpoint.is_none() {
         return Err(invalid("the metadata has no authorization_endpoint"));
+    }
+    if grant == GrantType::DeviceCode && metadata.device_authorization_endpoint.is_none() {
+        return Err(invalid(
+            "the metadata has no device_authorization_endpoint, so the device_code grant can not be used",
+        ));
     }
 
     let had = |value: fn(&ProfileData) -> bool| existing.is_some_and(value);
@@ -154,7 +191,7 @@ pub fn plan(
         (None, false) => {
             let how = match &metadata.registration_endpoint {
                 Some(url) => format!(
-                    "The server supports dynamic client registration ({}), which aurl does not support yet. Register a client there and pass its id.",
+                    "The server supports dynamic client registration ({}): add --register to register a client, or pass the id of a client you registered.",
                     url
                 ),
                 None => {
@@ -306,6 +343,28 @@ pub async fn run(
         )),
         None => None,
     };
+    let (settings, client_secret) = if settings.register {
+        let endpoint = metadata.registration_endpoint.as_deref().ok_or_else(|| {
+            invalid("--register needs a server that publishes a registration_endpoint, and this one does not")
+        })?;
+        let request = registration_request(settings, &metadata, existing.as_ref())?;
+        let with_id = |client_id: &str| InitSettings {
+            client_id: Some(client_id.to_string()),
+            ..settings.clone()
+        };
+        plan(&with_id("unregistered"), &metadata, existing.as_ref(), None)?;
+        let registered = register(client, endpoint, &request, settings.timeout)
+            .await
+            .map_err(InitError::Registration)?;
+        info!("Registered the client {}", registered.client_id);
+        (
+            with_id(&registered.client_id),
+            registered.client_secret.map(SecretRef::Literal),
+        )
+    } else {
+        (settings.clone(), client_secret)
+    };
+    let settings = &settings;
     let plan = plan(settings, &metadata, existing.as_ref(), client_secret)?;
     for warning in &plan.warnings {
         warn!("{}", warning);
@@ -403,6 +462,7 @@ mod test {
             profile: "dev".to_string(),
             auth_server: "https://idp.example.com".to_string(),
             client_id: Some("abc".to_string()),
+            register: false,
             grant: None,
             scopes: None,
             redirect: None,
@@ -417,6 +477,7 @@ mod test {
         AuthServerMetadata {
             issuer: "https://idp.example.com".to_string(),
             authorization_endpoint: Some("https://idp.example.com/authorize".to_string()),
+            device_authorization_endpoint: None,
             token_endpoint: Some("https://idp.example.com/token".to_string()),
             registration_endpoint: None,
             grant_types_supported: Some(vec![
@@ -732,6 +793,111 @@ mod test {
         m.authorization_endpoint = Some(format!("{}/authorize", base));
         m.token_endpoint = Some(format!("{}/token", base));
         serde_json::to_string(&m).unwrap()
+    }
+
+    fn registering_server(register_status: u16) -> (String, crate::test_support::ReceivedRequests) {
+        let (listener, base) = bind();
+        let mut m = metadata();
+        m.issuer = base.clone();
+        m.authorization_endpoint = Some(format!("{}/authorize", base));
+        m.token_endpoint = Some(format!("{}/token", base));
+        m.registration_endpoint = Some(format!("{}/register", base));
+        let document = serde_json::to_string(&m).unwrap();
+        let received = crate::test_support::serve_with(listener, move |request| {
+            if request.starts_with("POST /register") {
+                crate::test_support::Reply::with_status(
+                    register_status,
+                    r#"{"client_id":"issued-id","client_secret":"SECRET-issued"}"#,
+                )
+            } else {
+                crate::test_support::Reply::ok(&document)
+            }
+        });
+        (base, received)
+    }
+
+    #[tokio::test]
+    async fn register_writes_the_issued_client_and_hides_its_secret() {
+        let dirs = TempDir::new("register");
+        let profiles = ProfileStore::new(dirs.path().join("profiles"));
+        let auth_servers = AuthServerStore::new(dirs.path().join("auth_servers"));
+        let stores = Stores {
+            profiles: &profiles,
+            auth_servers: &auth_servers,
+        };
+        let (base, received) = registering_server(201);
+        let mut s = settings();
+        s.auth_server = base;
+        s.client_id = None;
+        s.register = true;
+        let out = run(&s, &client(), &stores, || Err("unused".to_string()))
+            .await
+            .unwrap();
+        assert!(!out.contains("SECRET-issued"), "{}", out);
+        let data = profiles.read("dev").unwrap().unwrap();
+        assert_eq!(data.client_id.as_deref(), Some("issued-id"));
+        assert_eq!(
+            data.client_secret,
+            Some(SecretRef::Literal("SECRET-issued".to_string()))
+        );
+        let registrations = received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("POST /register"))
+            .count();
+        assert_eq!(registrations, 1);
+
+        let again = run(&s, &client(), &stores, || Err("unused".to_string()))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(again.contains("already has a client_id"), "{}", again);
+        let registrations = received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("POST /register"))
+            .count();
+        assert_eq!(registrations, 1, "no second client is registered");
+    }
+
+    #[tokio::test]
+    async fn a_refused_registration_writes_no_profile() {
+        let dirs = TempDir::new("register-refused");
+        let profiles = ProfileStore::new(dirs.path().join("profiles"));
+        let auth_servers = AuthServerStore::new(dirs.path().join("auth_servers"));
+        let stores = Stores {
+            profiles: &profiles,
+            auth_servers: &auth_servers,
+        };
+        let (base, _) = registering_server(400);
+        let mut s = settings();
+        s.auth_server = base;
+        s.client_id = None;
+        s.register = true;
+        let error = run(&s, &client(), &stores, || Err("unused".to_string()))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Could not register"), "{}", error);
+        assert_eq!(profiles.read("dev").unwrap(), None);
+    }
+
+    #[test]
+    fn the_registration_request_follows_the_grant() {
+        let mut s = settings();
+        s.client_id = None;
+        s.register = true;
+        let request = registration_request(&s, &metadata(), None).unwrap();
+        assert_eq!(request.grant_type, "authorization_code");
+        assert_eq!(request.redirect_uri.as_deref(), Some(DEFAULT_REDIRECT));
+        assert!(!request.confidential);
+        s.grant = Some(GrantType::ClientCredentials);
+        let request = registration_request(&s, &metadata(), None).unwrap();
+        assert_eq!(request.grant_type, "client_credentials");
+        assert_eq!(request.redirect_uri, None);
+        assert!(request.confidential);
     }
 
     #[tokio::test]

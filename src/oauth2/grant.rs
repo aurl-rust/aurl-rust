@@ -45,6 +45,11 @@ impl OAuth2Config {
                 redirect,
                 callback_port,
             )?,
+            Grant::DeviceCode { device_endpoint } => {
+                return self
+                    .device_code_token(http, client_secret, device_endpoint, timeout)
+                    .await;
+            }
         };
 
         receive_token(req, timeout).await

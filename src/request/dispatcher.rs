@@ -102,7 +102,7 @@ impl Dispatcher {
         {
             return Ok(renewed);
         }
-        if !settings.auth.interactive && oauth2.signs_in_with_browser() {
+        if !settings.auth.interactive && oauth2.needs_person() {
             return Err(RequestError::OAuth(AccessTokenError::InteractionRequired(
                 settings.profile.clone(),
             )));

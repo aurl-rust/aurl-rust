@@ -4,7 +4,7 @@ This file provides guidance for Claude Code when working on the aurl-rust reposi
 
 ## Project Overview
 
-**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` (or `--preset auth0|entra|okta|keycloak|google` with `--domain` / `--tenant` / `--realm`) creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery). `aurl login` / `logout` / `status` manage the cached token apart from requests. `aurl profile list` / `show` / `validate` / `doctor` inspect profiles (secrets are never printed; `doctor` runs every check and exits 1 if one fails).
+**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Device Code (RFC 8628), Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` (or `--preset auth0|entra|okta|keycloak|google` with `--domain` / `--tenant` / `--realm`) creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery). `aurl login` / `logout` / `status` manage the cached token apart from requests. `aurl profile list` / `show` / `validate` / `doctor` inspect profiles (secrets are never printed; `doctor` runs every check and exits 1 if one fails).
 
 ## Build and Test Commands
 
@@ -69,7 +69,8 @@ src/
 ├── secret.rs         # `SecretRef` (literal, `{ env = "NAME" }` or `{ cmd = [...] }`) and the redacting `Secret`; resolved only when a token is requested
 ├── discovery.rs      # RFC 8414 / OIDC metadata: candidate URLs, fetch, validation. Standalone (no oauth2/profile dependency) so MCP authorization checks can reuse it
 ├── auth_server_store.rs  # Metadata cache in the state dir, keyed by sha256 of the auth server URL
-├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery and the writes
+├── registration.rs  # Dynamic Client Registration (RFC 7591): `RegistrationRequest` (pure body) and `register`; standalone like `discovery.rs`. Used by `aurl init --register`, which registers only after a dry `plan` succeeded, refuses a profile that already has a client_id, and never stores `registration_access_token`
+├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery, registration and the writes
 ├── preset.rs         # `Preset` (auth0, entra, okta, keycloak, google) builds the auth server URL for `aurl init --preset`; pure. GitHub has no discovery and is not a preset yet
 ├── profile_view.rs   # Output of `aurl profile list` / `show` / `validate` (pure; literal secrets are `<redacted>`, `cmd` shows only the program)
 ├── doctor.rs         # `aurl profile doctor`: `Check` / `Status`, the pure checks (grant and PKCE support, secret availability, cached token) and the report; the I/O checks are in `cli::doctor_checks`
@@ -78,6 +79,7 @@ src/
 │   ├── mod.rs            # AccessTokenError and re-exports
 │   ├── config.rs         # OAuth2Config + Grant enum + Endpoints; built from ProfileData and discovered endpoints; required fields per grant are validated here, and the token endpoint must be https (http only for localhost, as `discovery::check_url`)
 │   ├── grant.rs          # Token requests per grant (resolves secrets first); authorization code flow (PKCE + state verification)
+│   ├── device.rs         # Device Code grant (RFC 8628): device authorization request, then polling the token endpoint (`authorization_pending`, `slow_down` adds 5 s, other errors fail). The user code and URL are logged (stderr); the device code is never logged
 │   ├── pkce.rs           # PKCE verifier/challenge (S256) and random state
 │   └── token.rs          # AccessToken and TokenCache (cache dir is injectable; tests use a temp dir)
 ├── authserver.rs     # Local callback server; parses code/state/error from the redirect, 404 for other paths
@@ -116,7 +118,7 @@ src/
 - OAuth2 token caching in `<state dir>/token/<profile>.json` with TTL-based expiration (`TokenCache`; never write to the real config/state directories in tests). A cached token is reused until `EXPIRY_LEEWAY_SECS` before its expiry; a token without `expires_in` is never reused (it is stored only to keep its refresh token). The file also holds a fingerprint of the resolved configuration (`OAuth2Config::fingerprint`: grant, username for the password grant, token endpoint, client_id, scopes); a token is loaded only when the fingerprints match, so editing the profile never reuses another client's token. Files without a fingerprint are ignored
 - An expired access token is renewed in `Dispatcher::renew`: with the refresh token if there is one (RFC 6749 §6), otherwise, or when the server rejects it (400/401/403), with the profile's grant. Other refresh failures are errors and keep the refresh token. A 401 from the API expires the cached access token only if it is the one that was sent (`TokenCache::expire`), keeping the refresh token. Refreshing holds `TokenCache::lock` and reads the cache again under it, because a server may revoke the whole token family when a rotated refresh token is used twice. The cache is written only when a token is obtained or expired, never on a cache hit, so a slow command can not put an old refresh token back. `login` saves, and `logout` deletes, under the same lock; `logout` needs only a valid profile name, never a readable profile or the network
 - Logs and errors never carry secrets: a type that can hold one has a redacting `Debug` (built from `redact.rs`), a response is logged with `request::response::describe`, and a `reqwest::Error` is stored only as `HttpError`. When you add a log or an error path that touches headers, bodies or URLs, add a case to `tests/log_redaction.rs`. The curl snippet and the authorization URL contain such values by design
-- Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 3 sign-in needed: `--non-interactive` or `status`, 22 HTTP >= 400). With `--json`, stdout holds one JSON object for the result or the error (`report.rs`). Do not use `unwrap()`/`expect()` outside tests
+- Output: the response body / curl snippet goes to stdout (`main.rs`); all logs go to stderr (`logger.rs`). Exit codes are defined in `cli::exit_code` (0 success, 1 error, 3 sign-in needed: `--non-interactive` or `status`; a person is needed for `authorization_code` and `device_code`, 22 HTTP >= 400). With `--json`, stdout holds one JSON object for the result or the error (`report.rs`). Do not use `unwrap()`/`expect()` outside tests
 
 ## Comments
 
@@ -154,7 +156,7 @@ redirect = "http://localhost:8080/callback"
 # default_auth_header_template = "x-custom-auth=$token"
 ```
 
-Supported `grant_type` values: `authorization_code` (or `auth`), `password`, `client_credentials` (or `client`).
+Supported `grant_type` values: `authorization_code` (or `auth`), `device_code` (or `device`), `password`, `client_credentials` (or `client`). `device_code` needs `auth_server_device_endpoint` (or `device_authorization_endpoint` in the metadata).
 
 ## CI/CD
 

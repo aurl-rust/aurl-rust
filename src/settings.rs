@@ -24,6 +24,7 @@
 //! | `--preset` / `--domain` / `--tenant` / `--realm` | `auth_server`（`preset::Preset` が組み立てる） | 同上 |
 //! | `-p, --profile`            | `profile`                 | 作成・更新するプロファイル             |
 //! | `--client-id`              | `client_id`               | プロファイルの `client_id`             |
+//! | `--register`               | `register`                | `init::run`（登録エンドポイントへの登録、RFC 7591） |
 //! | `--grant`                  | `grant`                   | プロファイルの `grant_type`            |
 //! | `--scopes`                 | `scopes`                  | プロファイルの `scopes`                |
 //! | `--redirect`               | `redirect`                | プロファイルの `redirect`              |
@@ -204,11 +205,12 @@ pub enum SecretInput {
     Stdin,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct InitSettings {
     pub profile: String,
     pub auth_server: String,
     pub client_id: Option<String>,
+    pub register: bool,
     pub grant: Option<GrantType>,
     pub scopes: Option<String>,
     pub redirect: Option<String>,
@@ -231,7 +233,7 @@ impl InitSettings {
             .map(|value| {
                 GrantType::parse(value).ok_or_else(|| {
                     invalid_init(&format!(
-                        "--grant must be authorization_code, client_credentials or password: {}",
+                        "--grant must be authorization_code, client_credentials, password or device_code: {}",
                         value
                     ))
                 })
@@ -260,6 +262,7 @@ impl InitSettings {
             profile: opts.profile,
             auth_server,
             client_id: non_empty("--client-id", opts.client_id)?,
+            register: opts.register,
             grant,
             scopes: non_empty("--scopes", opts.scopes)?,
             redirect: non_empty("--redirect", opts.redirect)?,

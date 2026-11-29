@@ -60,6 +60,14 @@ impl Reply {
         }
     }
 
+    pub fn with_status(status: u16, body: &str) -> Reply {
+        Reply {
+            status,
+            location: None,
+            body: body.to_string(),
+        }
+    }
+
     pub fn status(status: u16) -> Reply {
         Reply {
             status,

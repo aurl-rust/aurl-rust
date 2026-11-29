@@ -45,7 +45,7 @@ pub fn healthy(checks: &[Check]) -> bool {
 }
 
 pub fn server_support(grant: GrantType, metadata: &AuthServerMetadata) -> Vec<Check> {
-    let mut checks = vec![if metadata.supports_grant(grant.as_str()) {
+    let mut checks = vec![if metadata.supports_grant(grant.metadata_name()) {
         Check::new(
             "grant supported",
             Status::Ok,
@@ -151,6 +151,7 @@ mod test {
         AuthServerMetadata {
             issuer: "https://idp.example.com".to_string(),
             authorization_endpoint: None,
+            device_authorization_endpoint: None,
             token_endpoint: None,
             registration_endpoint: None,
             grant_types_supported: list(grants),

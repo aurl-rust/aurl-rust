@@ -128,6 +128,12 @@ impl Home {
         ))
     }
 
+    fn device(base: &str) -> Home {
+        Home::new(&format!(
+            "grant_type = \"device_code\"\nclient_id = \"abc\"\nclient_secret = \"SECRET-S\"\nscopes = \"read\"\nauth_server_device_endpoint = \"{base}/device\"\nauth_server_token_endpoint = \"{base}/token\"\n"
+        ))
+    }
+
     fn run(&self, args: &[&str]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_aurl"))
             .args(["-p", "dev", "--timeout", "5"])
@@ -203,6 +209,29 @@ fn client_credentials_logs_no_secret() {
     home.run(&verbose(&api_url(&server.base)))
         .assert_no_secret(0);
     assert_eq!(server.requests().len(), 3);
+}
+
+const DEVICE: &str = r#"{"device_code":"SECRET-DC","user_code":"ABCD-1234","verification_uri":"https://idp.example.com/activate","expires_in":30,"interval":1}"#;
+
+#[test]
+fn device_code_grant_logs_no_secret() {
+    let server = Server::start(vec![
+        route("/device", 200, DEVICE),
+        route("/token", 200, TOKEN),
+        route("/api", 200, "ok"),
+    ]);
+    let home = Home::device(&server.base);
+
+    let run = home.run(&verbose(&api_url(&server.base)));
+
+    run.assert_no_secret(0);
+    assert_eq!(run.stdout, "ok\n");
+    assert!(run.stderr.contains("ABCD-1234"), "{}", run.stderr);
+    assert!(
+        server.requests()[1].contains("device_code=SECRET-DC"),
+        "{}",
+        server.requests()[1]
+    );
 }
 
 #[test]

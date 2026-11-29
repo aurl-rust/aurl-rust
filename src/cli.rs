@@ -405,6 +405,7 @@ fn endpoints_of(metadata: AuthServerMetadata) -> Endpoints {
     Endpoints {
         token: metadata.token_endpoint,
         authorization: metadata.authorization_endpoint,
+        device: metadata.device_authorization_endpoint,
     }
 }
 
@@ -504,7 +505,7 @@ async fn refreshing_stale_endpoint<T>(
 }
 
 fn worth_retrying(failed: &OAuth2Config, refreshed: &OAuth2Config) -> bool {
-    !failed.signs_in_with_browser() && refreshed.token_endpoint != failed.token_endpoint
+    !failed.needs_person() && refreshed.token_endpoint != failed.token_endpoint
 }
 
 async fn execute_request(opts: Opts) -> Result<Outcome, AppError> {

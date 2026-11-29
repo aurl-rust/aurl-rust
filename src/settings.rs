@@ -28,6 +28,14 @@
 //! | `--redirect`               | `redirect`                | プロファイルの `redirect`              |
 //! | `--client-secret-env` / `--client-secret-stdin` | `client_secret` | プロファイルの `client_secret` |
 //! | `--username` / `--password-env` | `username` / `password_env` | password grant の `username` / `password` |
+//!
+//! `aurl profile` のオプションは [`ProfileSettings::resolve`] で変換する。
+//!
+//! | オプション                 | 設定                      | 使う場所                               |
+//! |----------------------------|---------------------------|----------------------------------------|
+//! | `list` / `show` / `validate` | `task`                  | `cli::execute_profile`                 |
+//! | `validate --timeout`       | `task.timeout`            | メタデータの取得                       |
+//! | `--json`                   | `format`                  | `cli`・`main`（`report`）              |
 //! | `--timeout`                | `timeout`                 | メタデータの取得                       |
 //! | `-v, --verbose`            | （`main` でロガーに渡す） | ロガー                                 |
 //!
@@ -58,7 +66,8 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGE
 use crate::host_pattern::HostPatternError;
 use crate::oauth2::{GrantType, OAuth2Config, RedirectDefaults};
 use crate::options::{
-    FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileArgs, StatusOpts,
+    FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileAction, ProfileArgs,
+    ProfileOpts, StatusOpts,
 };
 use crate::output::Type as OutputMode;
 use crate::profile::{ProfileError, is_valid_name};
@@ -292,6 +301,36 @@ impl StatusSettings {
         Ok(StatusSettings {
             profile: profile_name(opts.target)?,
             timeout: Duration::from_secs(opts.timeout),
+            format: format_of(opts.json),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum ProfileTask {
+    List,
+    Show(String),
+    Validate { profile: String, timeout: Duration },
+}
+
+#[derive(Debug)]
+pub struct ProfileSettings {
+    pub task: ProfileTask,
+    pub format: Format,
+}
+
+impl ProfileSettings {
+    pub fn resolve(opts: ProfileOpts) -> Result<ProfileSettings, SettingsError> {
+        let task = match opts.action {
+            ProfileAction::List => ProfileTask::List,
+            ProfileAction::Show(target) => ProfileTask::Show(profile_name(target)?),
+            ProfileAction::Validate { target, timeout } => ProfileTask::Validate {
+                profile: profile_name(target)?,
+                timeout: Duration::from_secs(timeout),
+            },
+        };
+        Ok(ProfileSettings {
+            task,
             format: format_of(opts.json),
         })
     }

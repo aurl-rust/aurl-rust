@@ -4,7 +4,7 @@ This file provides guidance for Claude Code when working on the aurl-rust reposi
 
 ## Project Overview
 
-**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery). `aurl login` / `logout` / `status` manage the cached token apart from requests.
+**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery). `aurl login` / `logout` / `status` manage the cached token apart from requests. `aurl profile list` / `show` / `validate` inspect profiles (secrets are never printed).
 
 ## Build and Test Commands
 
@@ -70,6 +70,7 @@ src/
 ├── discovery.rs      # RFC 8414 / OIDC metadata: candidate URLs, fetch, validation. Standalone (no oauth2/profile dependency) so MCP authorization checks can reuse it
 ├── auth_server_store.rs  # Metadata cache in the state dir, keyed by sha256 of the auth server URL
 ├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery and the writes
+├── profile_view.rs   # Output of `aurl profile list` / `show` / `validate` (pure; literal secrets are `<redacted>`, `cmd` shows only the program)
 ├── session.rs        # `Session`: what `login` / `status` show about a cached token, and when a person must sign in
 ├── oauth2/
 │   ├── mod.rs            # AccessTokenError and re-exports

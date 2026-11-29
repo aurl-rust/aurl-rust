@@ -367,6 +367,25 @@ impl ProfileStore {
         }
     }
 
+    pub fn names(&self) -> Result<Vec<String>, ProfileError> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(ProfileError::Io(format!("{}: {}", self.dir.display(), e))),
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let file = entry.file_name().into_string().ok()?;
+                file.strip_suffix(".toml")
+                    .filter(|name| is_valid_name(name))
+                    .map(str::to_string)
+            })
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
     pub fn contains(&self, name: &str) -> Result<bool, ProfileError> {
         Ok(self.file(name)?.exists())
     }
@@ -444,6 +463,23 @@ mod test {
         fn path(&self, file: &str) -> PathBuf {
             self.dir.path().join("profiles").join(file)
         }
+    }
+
+    #[test]
+    fn names_are_the_sorted_valid_profile_files() {
+        let t = TempStore::new("names");
+        assert_eq!(t.store.names(), Ok(vec![]));
+        fs::create_dir_all(t.path("")).unwrap();
+        for file in [
+            "b.toml",
+            "a.toml",
+            "notes.txt",
+            ".hidden.toml",
+            "bad name.toml",
+        ] {
+            fs::write(t.path(file), "").unwrap();
+        }
+        assert_eq!(t.store.names(), Ok(vec!["a".to_string(), "b".to_string()]));
     }
 
     #[test]

@@ -18,6 +18,7 @@ mod options;
 mod output;
 mod paths;
 mod profile;
+mod profile_view;
 mod redact;
 mod report;
 mod request;

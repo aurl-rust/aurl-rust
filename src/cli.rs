@@ -11,14 +11,16 @@ use crate::init::{InitError, Stores, read_secret_from_stdin};
 use crate::oauth2::{
     AccessTokenError, CacheError, ConfigError, Endpoints, OAuth2Config, TokenCache, needs_discovery,
 };
-use crate::options::{Command, InitOpts, LoginOpts, LogoutOpts, Opts, StatusOpts};
+use crate::options::{Command, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileOpts, StatusOpts};
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
+use crate::profile_view;
 use crate::report::{self, Format};
 use crate::request::{Clients, Dispatcher, RequestError, Response, same_origin_redirect_policy};
 use crate::session::Session;
 use crate::settings::{
-    InitSettings, LoginSettings, LogoutSettings, Settings, SettingsError, StatusSettings,
+    InitSettings, LoginSettings, LogoutSettings, ProfileSettings, ProfileTask, Settings,
+    SettingsError, StatusSettings,
 };
 
 #[derive(Debug)]
@@ -102,6 +104,7 @@ pub async fn execute(command: Command) -> Result<Outcome, AppError> {
         Command::Login(opts) => execute_login(opts).await,
         Command::Logout(opts) => execute_logout(opts).await,
         Command::Status(opts) => execute_status(opts).await,
+        Command::Profile(opts) => execute_profile(opts).await,
     }
 }
 
@@ -223,6 +226,30 @@ async fn execute_status(opts: StatusOpts) -> Result<Outcome, AppError> {
         sign_in_needed: session.sign_in_needed(),
         ..Outcome::completed(render(&session, settings.format))
     })
+}
+
+async fn execute_profile(opts: ProfileOpts) -> Result<Outcome, AppError> {
+    debug!("{:?}", opts);
+    let settings = ProfileSettings::resolve(opts).map_err(AppError::InvalidOption)?;
+    let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
+    let profiles = ProfileStore::new(paths.profiles_dir());
+    let body = match settings.task {
+        ProfileTask::List => profile_view::list(
+            &profiles.names().map_err(AppError::Profile)?,
+            settings.format,
+        ),
+        ProfileTask::Show(name) => {
+            let data = profiles.require(&name).map_err(AppError::Profile)?;
+            profile_view::show(&name, &data, settings.format)
+        }
+        ProfileTask::Validate { profile, timeout } => {
+            let client = build_client(internal_client_builder())?;
+            let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
+            let loaded = load_profile(&profile, &paths, &client, &auth_servers, timeout).await?;
+            profile_view::validated(&profile, &loaded.config, settings.format)
+        }
+    };
+    Ok(Outcome::completed(body))
 }
 
 fn render(session: &Session, format: Format) -> String {

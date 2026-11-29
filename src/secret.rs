@@ -290,12 +290,9 @@ mod test {
         let (reference, item) = keychain();
         for failure in [
             Ok(""),
-            #[cfg(windows)]
-            Err(KeychainFailure::Platform(
+            Err(KeychainFailure::Unavailable(
                 "Credential Manager denied access",
             )),
-            #[cfg(not(windows))]
-            Err(KeychainFailure::Unsupported),
         ] {
             let error = reference
                 .resolve(|_| None, &store(failure), LIMIT)

@@ -1,10 +1,8 @@
 use std::fmt::{self, Display};
 use std::time::Duration;
 
-use crate::command::{CommandFailure, output_of, single_line};
-
-const SECURITY_PROGRAM: &str = "/usr/bin/security";
-const SECURITY_ITEM_NOT_FOUND: i32 = 44;
+#[cfg(any(target_os = "macos", all(unix, test)))]
+use crate::command::CommandFailure;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeychainItem {
@@ -27,6 +25,7 @@ impl KeychainItem {
         &self.account
     }
 
+    #[cfg(any(windows, test))]
     fn windows_target(&self) -> String {
         format!("{}/{}", self.service, self.account)
     }
@@ -49,32 +48,37 @@ pub enum Presence {
     Unknown(String),
 }
 
+impl Presence {
+    #[cfg(not(windows))]
+    fn of(lookup: Result<(), KeychainFailure>) -> Presence {
+        match lookup {
+            Ok(()) => Presence::Present,
+            Err(KeychainFailure::NotFound) => Presence::Missing,
+            Err(failure) => Presence::Unknown(failure.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeychainFailure {
     NotFound,
-    #[cfg(not(windows))]
-    Unsupported,
     Empty,
     #[cfg(any(windows, test))]
     LineBreak,
     TimedOut(Duration),
+    #[cfg(any(target_os = "macos", all(unix, test)))]
     Tool {
         program: String,
         failure: CommandFailure,
     },
-    #[cfg(windows)]
-    Platform(&'static str),
+    #[cfg(any(not(target_os = "macos"), test))]
+    Unavailable(&'static str),
 }
 
 impl Display for KeychainFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             KeychainFailure::NotFound => write!(f, "was not found"),
-            #[cfg(not(windows))]
-            KeychainFailure::Unsupported => write!(
-                f,
-                "can not be read: `keychain` works only on macOS and Windows; use `cmd` with `secret-tool` or `pass`"
-            ),
             KeychainFailure::Empty => write!(f, "is empty"),
             #[cfg(any(windows, test))]
             KeychainFailure::LineBreak => write!(f, "contains a line break"),
@@ -83,11 +87,12 @@ impl Display for KeychainFailure {
                 "did not answer in {} seconds (see --timeout)",
                 limit.as_secs()
             ),
+            #[cfg(any(target_os = "macos", all(unix, test)))]
             KeychainFailure::Tool { program, failure } => {
                 write!(f, "can not be read: the command `{}` {}", program, failure)
             }
-            #[cfg(windows)]
-            KeychainFailure::Platform(reason) => write!(f, "can not be read: {}", reason),
+            #[cfg(any(not(target_os = "macos"), test))]
+            KeychainFailure::Unavailable(reason) => write!(f, "can not be read: {}", reason),
         }
     }
 }
@@ -102,20 +107,19 @@ fn without_line_breaks(value: String) -> Result<String, KeychainFailure> {
 }
 
 pub fn registration_hint(item: &KeychainItem) -> String {
-    if cfg!(windows) {
-        format!(
-            "Add a generic credential with the network address `{}` in Credential Manager.",
-            item.windows_target()
-        )
-    } else {
-        format!(
-            "Add it with: security add-generic-password -s {} -a {} -w",
-            shell_word(item.service()),
-            shell_word(item.account())
-        )
-    }
+    platform::registration_hint(item)
 }
 
+#[cfg(not(windows))]
+fn security_hint(item: &KeychainItem) -> String {
+    format!(
+        "Add it with: security add-generic-password -s {} -a {} -w",
+        shell_word(item.service()),
+        shell_word(item.account())
+    )
+}
+
+#[cfg(not(windows))]
 fn shell_word(word: &str) -> String {
     let plain = word
         .chars()
@@ -136,95 +140,124 @@ pub struct OsKeychain;
 
 impl SecretStore for OsKeychain {
     async fn read(&self, item: &KeychainItem) -> Result<String, KeychainFailure> {
-        if cfg!(target_os = "macos") {
-            SecurityTool::system().read(item).await
-        } else {
-            platform::read(item).await
-        }
+        platform::read(item).await
     }
 
     async fn presence(&self, item: &KeychainItem) -> Presence {
-        if cfg!(target_os = "macos") {
-            SecurityTool::system().presence(item).await
-        } else {
-            platform::presence(item).await
+        platform::presence(item).await
+    }
+}
+
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod security {
+    use super::{KeychainFailure, KeychainItem, Presence};
+    use crate::command::{CommandFailure, output_of, single_line};
+
+    #[cfg(target_os = "macos")]
+    const SECURITY_PROGRAM: &str = "/usr/bin/security";
+    const SECURITY_ITEM_NOT_FOUND: i32 = 44;
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Lookup {
+        Attributes,
+        Password,
+    }
+
+    pub(super) fn security_args(item: &KeychainItem, lookup: Lookup) -> Vec<String> {
+        let mut args = vec![
+            "find-generic-password".to_string(),
+            "-s".to_string(),
+            item.service().to_string(),
+            "-a".to_string(),
+            item.account().to_string(),
+        ];
+        if matches!(lookup, Lookup::Password) {
+            args.push("-w".to_string());
         }
+        args
     }
-}
 
-#[derive(Clone, Copy)]
-enum Lookup {
-    Attributes,
-    Password,
-}
-
-fn security_args(item: &KeychainItem, lookup: Lookup) -> Vec<String> {
-    let mut args = vec![
-        "find-generic-password".to_string(),
-        "-s".to_string(),
-        item.service().to_string(),
-        "-a".to_string(),
-        item.account().to_string(),
-    ];
-    if matches!(lookup, Lookup::Password) {
-        args.push("-w".to_string());
+    pub(super) struct SecurityTool {
+        program: String,
     }
-    args
-}
 
-pub struct SecurityTool {
-    program: String,
-}
-
-impl SecurityTool {
-    pub fn system() -> SecurityTool {
-        SecurityTool {
-            program: SECURITY_PROGRAM.to_string(),
+    impl SecurityTool {
+        #[cfg(target_os = "macos")]
+        pub(super) fn system() -> SecurityTool {
+            SecurityTool::at(SECURITY_PROGRAM)
         }
-    }
 
-    async fn run(&self, item: &KeychainItem, lookup: Lookup) -> Result<Vec<u8>, KeychainFailure> {
-        output_of(&self.program, &security_args(item, lookup))
-            .await
-            .map_err(|failure| match failure {
-                CommandFailure::Exited {
-                    code: Some(SECURITY_ITEM_NOT_FOUND),
-                    ..
-                } => KeychainFailure::NotFound,
-                failure => KeychainFailure::Tool {
+        pub(super) fn at(program: impl Into<String>) -> SecurityTool {
+            SecurityTool {
+                program: program.into(),
+            }
+        }
+
+        async fn run(
+            &self,
+            item: &KeychainItem,
+            lookup: Lookup,
+        ) -> Result<Vec<u8>, KeychainFailure> {
+            output_of(&self.program, &security_args(item, lookup))
+                .await
+                .map_err(|failure| match failure {
+                    CommandFailure::Exited {
+                        code: Some(SECURITY_ITEM_NOT_FOUND),
+                        ..
+                    } => KeychainFailure::NotFound,
+                    failure => KeychainFailure::Tool {
+                        program: self.program.clone(),
+                        failure,
+                    },
+                })
+        }
+
+        pub(super) async fn read(&self, item: &KeychainItem) -> Result<String, KeychainFailure> {
+            let output = self.run(item, Lookup::Password).await?;
+            match single_line(output) {
+                Err(CommandFailure::Empty) => Ok(String::new()),
+                result => result.map_err(|failure| KeychainFailure::Tool {
                     program: self.program.clone(),
                     failure,
-                },
-            })
-    }
+                }),
+            }
+        }
 
-    async fn read(&self, item: &KeychainItem) -> Result<String, KeychainFailure> {
-        let output = self.run(item, Lookup::Password).await?;
-        match single_line(output) {
-            Err(CommandFailure::Empty) => Ok(String::new()),
-            result => result.map_err(|failure| KeychainFailure::Tool {
-                program: self.program.clone(),
-                failure,
-            }),
+        pub(super) async fn presence(&self, item: &KeychainItem) -> Presence {
+            Presence::of(self.run(item, Lookup::Attributes).await.map(drop))
         }
     }
+}
 
-    async fn presence(&self, item: &KeychainItem) -> Presence {
-        match self.run(item, Lookup::Attributes).await {
-            Ok(_) => Presence::Present,
-            Err(KeychainFailure::NotFound) => Presence::Missing,
-            Err(failure) => Presence::Unknown(failure.to_string()),
-        }
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::security::SecurityTool;
+    use super::{KeychainFailure, KeychainItem, Presence};
+
+    pub async fn read(item: &KeychainItem) -> Result<String, KeychainFailure> {
+        SecurityTool::system().read(item).await
+    }
+
+    pub async fn presence(item: &KeychainItem) -> Presence {
+        SecurityTool::system().presence(item).await
+    }
+
+    pub fn registration_hint(item: &KeychainItem) -> String {
+        super::security_hint(item)
     }
 }
 
 #[cfg(windows)]
-mod platform {
+use windows as platform;
+#[cfg(windows)]
+mod windows {
     use super::{KeychainFailure, KeychainItem, Presence};
 
     fn entry(item: &KeychainItem) -> Result<keyring::Entry, KeychainFailure> {
         keyring::Entry::new_with_target(&item.windows_target(), item.service(), item.account())
-            .map_err(|e| KeychainFailure::Platform(reason(&e)))
+            .map_err(|e| KeychainFailure::Unavailable(reason(&e)))
     }
 
     fn reason(error: &keyring::Error) -> &'static str {
@@ -245,10 +278,12 @@ mod platform {
         tokio::task::spawn_blocking(move || match entry(&item)?.get_password() {
             Ok(value) => super::without_line_breaks(value),
             Err(keyring::Error::NoEntry) => Err(KeychainFailure::NotFound),
-            Err(e) => Err(KeychainFailure::Platform(reason(&e))),
+            Err(e) => Err(KeychainFailure::Unavailable(reason(&e))),
         })
         .await
-        .unwrap_or(Err(KeychainFailure::Platform("the read was interrupted")))
+        .unwrap_or(Err(KeychainFailure::Unavailable(
+            "the read was interrupted",
+        )))
     }
 
     pub async fn presence(item: &KeychainItem) -> Presence {
@@ -262,18 +297,35 @@ mod platform {
         .await
         .unwrap_or(Presence::Unknown("the check was interrupted".to_string()))
     }
+
+    pub fn registration_hint(item: &KeychainItem) -> String {
+        format!(
+            "Add a generic credential with the network address `{}` in Credential Manager.",
+            item.windows_target()
+        )
+    }
 }
 
-#[cfg(not(windows))]
-mod platform {
+#[cfg(not(any(target_os = "macos", windows)))]
+use other as platform;
+#[cfg(not(any(target_os = "macos", windows)))]
+mod other {
     use super::{KeychainFailure, KeychainItem, Presence};
 
+    const UNSUPPORTED: KeychainFailure = KeychainFailure::Unavailable(
+        "`keychain` works only on macOS and Windows; use `cmd` with `secret-tool` or `pass`",
+    );
+
     pub async fn read(_item: &KeychainItem) -> Result<String, KeychainFailure> {
-        Err(KeychainFailure::Unsupported)
+        Err(UNSUPPORTED)
     }
 
     pub async fn presence(_item: &KeychainItem) -> Presence {
-        Presence::Unknown(KeychainFailure::Unsupported.to_string())
+        Presence::of(Err(UNSUPPORTED))
+    }
+
+    pub fn registration_hint(item: &KeychainItem) -> String {
+        super::security_hint(item)
     }
 }
 
@@ -323,6 +375,8 @@ pub mod fake {
 
 #[cfg(test)]
 mod test {
+    #[cfg(unix)]
+    use super::security::{Lookup, SecurityTool, security_args};
     use super::*;
     #[cfg(unix)]
     use crate::test_support::TempDir;
@@ -339,16 +393,22 @@ mod test {
         assert!(KeychainItem::new("s", "a").is_some());
     }
 
+    #[cfg(not(windows))]
     #[test]
-    fn the_hint_quotes_what_a_shell_would_split() {
-        let hint = registration_hint(&item("my service", "it's"));
-        if !cfg!(windows) {
-            assert!(
-                hint.contains("-s 'my service' -a 'it'\\''s' -w"),
-                "{}",
-                hint
-            );
-        }
+    fn the_security_hint_quotes_what_a_shell_would_split() {
+        let hint = security_hint(&item("my service", "it's"));
+        assert!(
+            hint.contains("-s 'my service' -a 'it'\\''s' -w"),
+            "{}",
+            hint
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_hint_names_the_credential_target() {
+        let hint = windows::registration_hint(&item("aurl", "idp/client_secret"));
+        assert!(hint.contains("`aurl/idp/client_secret`"), "{}", hint);
     }
 
     #[test]
@@ -386,7 +446,10 @@ mod test {
             prop_assert_eq!(&failure, &KeychainFailure::LineBreak);
             prop_assert!(!failure.to_string().contains("SECRET-"));
         }
+    }
 
+    #[cfg(unix)]
+    proptest! {
         #[test]
         fn security_args_keep_service_and_account_as_the_values_of_their_flags(
             service in "[^/]+",
@@ -424,9 +487,7 @@ mod test {
         let path = dir.path().join("security");
         std::fs::write(&path, format!("#!/bin/sh\n{}\n", body)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        SecurityTool {
-            program: path.to_string_lossy().into_owned(),
-        }
+        SecurityTool::at(path.to_string_lossy())
     }
 
     #[cfg(unix)]
@@ -483,11 +544,10 @@ if [ "$6" = -w ]; then printf '%s\n' "SECRET-$3/$5"; else printf 'keychain: "acc
         ));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_missing_security_program_is_an_error_that_names_it() {
-        let tool = SecurityTool {
-            program: "/aurl-test/no-such-security".to_string(),
-        };
+        let tool = SecurityTool::at("/aurl-test/no-such-security");
         let failure = tool.read(&item("s", "a")).await.unwrap_err();
         assert!(failure.to_string().contains("/aurl-test/no-such-security"));
     }

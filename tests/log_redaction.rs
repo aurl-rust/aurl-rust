@@ -309,6 +309,36 @@ fn failed_api_request_logs_no_secret() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_secret_command_logs_no_secret() {
+    let server = Server::start(vec![route("/token", 200, TOKEN), route("/api", 200, "ok")]);
+    let url = api_url(&server.base);
+    for (password, expected_code) in [
+        (r#"["printf", "%s", "SECRET-P"]"#, 0),
+        (r#"["sh", "-c", "echo SECRET-P; exit 3", "SECRET-ARG"]"#, 1),
+        (r#"["printf", "SECRET-P\nSECRET-P"]"#, 1),
+        (r#"["aurl-no-such-program", "SECRET-ARG"]"#, 1),
+    ] {
+        let home = Home::new(&format!(
+            "grant_type = \"password\"\nclient_id = \"abc\"\nusername = \"user\"\npassword = {{ cmd = {password} }}\nscopes = \"read\"\nauth_server_token_endpoint = \"{}/token\"\n",
+            server.base
+        ));
+
+        let mut args = if expected_code == 0 {
+            vec![]
+        } else {
+            vec!["--json"]
+        };
+        args.extend(verbose(&url));
+
+        home.run(&args).assert_no_secret(expected_code);
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].contains("password=SECRET-P"));
+}
+
 #[test]
 fn refused_host_logs_no_secret() {
     let server = Server::start(vec![route("/token", 200, TOKEN)]);

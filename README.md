@@ -43,7 +43,7 @@ Options:
       --output <OUTPUT>
           Output mode (case insensitive). curl: print a curl command instead of sending. none: send the request and print the response body [default: none]
       --timeout <TIMEOUT>
-          Timeout in seconds for the token request and the API request [default: 30]
+          Timeout in seconds for the token request, the API request and each secret command [default: 30]
   -d, --data <DATA>
           Request body
       --callback-port <CALLBACK_PORT>
@@ -204,11 +204,23 @@ aurl keeps the access token of each profile and reuses it until 30 seconds befor
 ```toml
 client_secret = "plain-text-value"      # stored as is (not recommended)
 client_secret = { env = "IDP_SECRET" }  # read from the environment variable when a token is requested
+client_secret = { cmd = ["op", "read", "op://vault/item/secret"] }  # the output of a command, run when a token is requested
 ```
 
 A reference can also be written as a table (`[client_secret]` with `env = "NAME"`). When `aurl init` updates such a secret it rewrites it in the inline form, and a comment above the `[client_secret]` header is lost, so prefer the inline form.
 
-aurl reads a reference only when it has to request a token. While a cached token is valid, the variable does not need to be set. More sources (external commands for password managers and cloud secret managers, OS keychains) will use the same table form.
+aurl reads a reference only when it has to request a token. While a cached token is valid, the variable does not need to be set and the command does not run. More sources (OS keychains) will use the same table form.
+
+#### Secret commands
+
+`cmd` is a list: the program, then its arguments. Use it to read a secret from a password manager or a cloud secret manager.
+
+- **The command runs with your permissions and your environment.** Whoever can write the profile can run any command as you, so keep the profile writable only by you (`chmod 600`).
+- No shell is involved: `$HOME`, `~`, pipes and quotes are not interpreted. If you need them, run a shell yourself: `{ cmd = ["sh", "-c", "pass show idp | head -n 1"] }`.
+- The standard output must be exactly one line; its final line break is removed. A failure (a non-zero exit status, no output, more than one line, more than 64 KiB, or text that is not UTF-8) is an error, and no token is requested.
+- The standard input is empty, so the command can not read what you type through it. Its standard error goes to your terminal as is, so it shows whatever the command prints there.
+- Each command must finish within `--timeout` (30 seconds by default), also with `--non-interactive`.
+- aurl never prints the arguments or the output. Other users of the machine may see the arguments in the process list, so do not put the secret itself in them.
 
 ### Example: authorization code with PKCE
 

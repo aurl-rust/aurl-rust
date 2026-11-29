@@ -3,12 +3,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use log::warn;
-use toml_edit::{DocumentMut, InlineTable, Item, Value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Value};
 
 use crate::fsutil::{
     CreateError, create_private_new, warn_if_others_can_access, write_private_atomic,
 };
-use crate::secret::SecretRef;
+use crate::secret::{CommandLine, SecretRef};
 
 #[derive(Debug, PartialEq)]
 pub enum ProfileError {
@@ -245,9 +245,28 @@ fn secret_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<SecretRef>,
             .as_str()
             .map(|name| Some(SecretRef::Env(name.to_string())))
             .ok_or_else(|| invalid(key, "`env` must be a string (the variable name)")),
+        (Some(("cmd", value)), None) => value
+            .as_array()
+            .and_then(|array| {
+                array
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .and_then(CommandLine::new)
+            .map(|line| Some(SecretRef::Command(line)))
+            .ok_or_else(|| {
+                invalid(
+                    key,
+                    "`cmd` must be an array of strings: the program and its arguments",
+                )
+            }),
         (Some((source, _)), None) => Err(invalid(
             key,
-            &format!("has an unsupported source `{}` (supported: env)", source),
+            &format!(
+                "has an unsupported source `{}` (supported: env, cmd)",
+                source
+            ),
         )),
         _ => Err(invalid(
             key,
@@ -291,6 +310,14 @@ fn to_value(value: &FieldValue) -> Value {
         FieldValue::Secret(SecretRef::Env(name)) => {
             let mut table = InlineTable::new();
             table.insert("env", Value::from(name.as_str()));
+            Value::InlineTable(table)
+        }
+        FieldValue::Secret(SecretRef::Command(line)) => {
+            let words = std::iter::once(line.program())
+                .chain(line.args().iter().map(String::as_str))
+                .collect::<Array>();
+            let mut table = InlineTable::new();
+            table.insert("cmd", Value::Array(words));
             Value::InlineTable(table)
         }
     }
@@ -484,6 +511,53 @@ mod test {
         }
     }
 
+    fn command(words: &[&str]) -> SecretRef {
+        SecretRef::Command(CommandLine::new(words.iter().map(|w| w.to_string()).collect()).unwrap())
+    }
+
+    #[test]
+    fn parse_reads_a_secret_command() {
+        let data = ProfileData::parse(
+            "client_secret = { cmd = [\"op\", \"read\", \"op://v/i/f\"] }\n[password]\ncmd = [\"pw\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            data.client_secret,
+            Some(command(&["op", "read", "op://v/i/f"]))
+        );
+        assert_eq!(data.password, Some(command(&["pw"])));
+    }
+
+    #[test]
+    fn parse_rejects_a_secret_command_that_is_not_a_list_with_a_program() {
+        for value in [
+            "\"op read s3cret\"",
+            "[]",
+            "[\"\"]",
+            "[\"op\", 1, \"s3cret\"]",
+        ] {
+            let error = ProfileData::parse(&format!("client_secret = {{ cmd = {} }}", value))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("`cmd` must be an array"), "{}", error);
+            assert!(!error.contains("s3cret"), "{}", error);
+        }
+    }
+
+    #[test]
+    fn a_written_secret_command_is_read_back() {
+        let t = TempStore::new("secret-command");
+        let secret = command(&["op", "read", "a \"quoted\" value"]);
+        t.store
+            .create(
+                "dev",
+                "",
+                &[Change::set_secret(ProfileKey::ClientSecret, secret.clone())],
+            )
+            .unwrap();
+        assert_eq!(t.store.require("dev").unwrap().client_secret, Some(secret));
+    }
+
     #[test]
     fn parse_accepts_a_secret_reference_as_a_standard_table() {
         let data = ProfileData::parse("[client_secret]\nenv = \"X\"\n").unwrap();
@@ -497,9 +571,9 @@ mod test {
             other => panic!("expected InvalidField, got {:?}", other),
         };
         assert_eq!(key_message("client_id = 1").0, "client_id");
-        let (key, message) = key_message("client_secret = { cmd = [\"op\"] }");
+        let (key, message) = key_message("client_secret = { keychain = \"item\" }");
         assert_eq!(key, "client_secret");
-        assert!(message.contains("`cmd`") && message.contains("env"));
+        assert!(message.contains("`keychain`") && message.contains("env, cmd"));
         assert_eq!(key_message("client_secret = { }").0, "client_secret");
         assert_eq!(
             key_message("client_secret = { env = \"A\", cmd = \"b\" }").0,

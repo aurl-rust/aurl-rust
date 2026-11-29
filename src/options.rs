@@ -64,6 +64,7 @@ pub enum PresetService {
     Okta,
     Keycloak,
     Google,
+    Github,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

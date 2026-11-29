@@ -7,6 +7,22 @@ pub enum Preset {
     Okta,
     Keycloak,
     Google,
+    GitHub,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixedServer {
+    pub url: &'static str,
+    pub authorization_endpoint: &'static str,
+    pub token_endpoint: &'static str,
+    pub device_endpoint: &'static str,
+    pub default_scopes: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PresetTarget {
+    AuthServer(String),
+    Fixed(FixedServer),
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -17,7 +33,7 @@ pub struct PresetArgs {
 }
 
 impl Preset {
-    pub fn auth_server(self, args: &PresetArgs) -> Result<String, String> {
+    pub fn target(self, args: &PresetArgs) -> Result<PresetTarget, String> {
         let name = self.name();
         let unused = |option: &str, value: &Option<String>, used: bool| {
             (!used && value.is_some())
@@ -27,7 +43,7 @@ impl Preset {
             Preset::Auth0 | Preset::Okta => (true, false, false),
             Preset::Entra => (false, true, false),
             Preset::Keycloak => (true, false, true),
-            Preset::Google => (false, false, false),
+            Preset::Google | Preset::GitHub => (false, false, false),
         };
         if let Some(message) = unused("domain", &args.domain, uses_domain)
             .or_else(|| unused("tenant", &args.tenant, uses_tenant))
@@ -36,19 +52,27 @@ impl Preset {
             return Err(message);
         }
         let domain = || required(name, "domain", &args.domain).and_then(base_url);
+        let server = |url: String| Ok(PresetTarget::AuthServer(url));
         match self {
-            Preset::Auth0 | Preset::Okta => domain(),
+            Preset::Auth0 | Preset::Okta => domain().and_then(server),
             Preset::Keycloak => {
                 let realm = required(name, "realm", &args.realm)?;
                 check_segment("realm", realm)?;
-                Ok(format!("{}/realms/{}", domain()?, realm))
+                server(format!("{}/realms/{}", domain()?, realm))
             }
             Preset::Entra => {
                 let tenant = required(name, "tenant", &args.tenant)?;
                 check_segment("tenant", tenant)?;
-                Ok(format!("https://login.microsoftonline.com/{}/v2.0", tenant))
+                server(format!("https://login.microsoftonline.com/{}/v2.0", tenant))
             }
-            Preset::Google => Ok("https://accounts.google.com".to_string()),
+            Preset::Google => server("https://accounts.google.com".to_string()),
+            Preset::GitHub => Ok(PresetTarget::Fixed(FixedServer {
+                url: "https://github.com",
+                authorization_endpoint: "https://github.com/login/oauth/authorize",
+                token_endpoint: "https://github.com/login/oauth/access_token",
+                device_endpoint: "https://github.com/login/device/code",
+                default_scopes: "read:user",
+            })),
         }
     }
 
@@ -59,6 +83,7 @@ impl Preset {
             Preset::Okta => "okta",
             Preset::Keycloak => "keycloak",
             Preset::Google => "google",
+            Preset::GitHub => "github",
         }
     }
 }
@@ -119,6 +144,13 @@ mod test {
     use crate::discovery::check_url;
     use proptest::prelude::*;
 
+    fn issuer(preset: Preset, args: &PresetArgs) -> Result<String, String> {
+        preset.target(args).map(|target| match target {
+            PresetTarget::AuthServer(url) => url,
+            PresetTarget::Fixed(server) => server.url.to_string(),
+        })
+    }
+
     fn args(domain: Option<&str>, tenant: Option<&str>, realm: Option<&str>) -> PresetArgs {
         let own = |v: Option<&str>| v.map(str::to_string);
         PresetArgs {
@@ -130,7 +162,7 @@ mod test {
 
     #[test]
     fn each_preset_builds_its_issuer() {
-        let build = |preset: Preset, args: PresetArgs| preset.auth_server(&args);
+        let build = |preset: Preset, args: PresetArgs| issuer(preset, &args);
         assert_eq!(
             build(Preset::Auth0, args(Some("acme.us.auth0.com"), None, None)),
             Ok("https://acme.us.auth0.com".to_string())
@@ -160,8 +192,28 @@ mod test {
     }
 
     #[test]
+    fn github_has_fixed_endpoints_and_takes_no_parameters() {
+        let Ok(PresetTarget::Fixed(server)) = Preset::GitHub.target(&PresetArgs::default()) else {
+            panic!("github is a fixed server");
+        };
+        for url in [
+            server.authorization_endpoint,
+            server.token_endpoint,
+            server.device_endpoint,
+        ] {
+            assert!(check_url(url, "endpoint").is_ok(), "{}", url);
+            assert!(url.starts_with(server.url), "{}", url);
+        }
+        assert!(
+            Preset::GitHub
+                .target(&args(Some("x.example.com"), None, None))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn missing_and_unused_parameters_are_errors() {
-        let error = |preset: Preset, a: PresetArgs| preset.auth_server(&a).unwrap_err();
+        let error = |preset: Preset, a: PresetArgs| issuer(preset, &a).unwrap_err();
         assert!(
             error(Preset::Keycloak, args(Some("kc.example.com"), None, None)).contains("--realm")
         );
@@ -184,9 +236,7 @@ mod test {
             "a b",
         ] {
             assert!(
-                Preset::Auth0
-                    .auth_server(&args(Some(domain), None, None))
-                    .is_err(),
+                issuer(Preset::Auth0, &args(Some(domain), None, None)).is_err(),
                 "{}",
                 domain
             );
@@ -207,7 +257,7 @@ mod test {
                     Preset::Keycloak => a,
                     _ => args(Some(&domain), None, None),
                 };
-                if let Ok(issuer) = preset.auth_server(&a) {
+                if let Ok(issuer) = issuer(preset, &a) {
                     let url = check_url(&issuer, "issuer");
                     prop_assert!(url.is_ok() || issuer.starts_with("http://"), "{}", issuer);
                     if let Ok(url) = url {

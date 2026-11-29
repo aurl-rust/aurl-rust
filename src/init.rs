@@ -8,6 +8,7 @@ use toml_edit::Value;
 use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, cross_origin_endpoints, discover};
 use crate::oauth2::GrantType;
+use crate::preset::FixedServer;
 use crate::profile::{Change, ProfileData, ProfileError, ProfileKey, ProfileStore};
 use crate::registration::{RegistrationError, RegistrationRequest, register};
 use crate::secret::SecretRef;
@@ -125,6 +126,18 @@ fn choose_grant(
     }
 }
 
+fn with_default_scopes(settings: &InitSettings, existing: Option<&ProfileData>) -> InitSettings {
+    let default = settings.fixed.as_ref().map(|server| server.default_scopes);
+    let has_scopes = settings.scopes.is_some() || existing.is_some_and(|e| e.scopes.is_some());
+    match default {
+        Some(scopes) if !has_scopes => InitSettings {
+            scopes: Some(scopes.to_string()),
+            ..settings.clone()
+        },
+        _ => settings.clone(),
+    }
+}
+
 pub fn registration_request(
     settings: &InitSettings,
     metadata: &AuthServerMetadata,
@@ -177,10 +190,20 @@ pub fn plan(
     }
 
     let had = |value: fn(&ProfileData) -> bool| existing.is_some_and(value);
-    let mut changes = vec![Change::set(
-        ProfileKey::AuthServer,
-        settings.auth_server.clone(),
-    )];
+    let mut changes = match &settings.fixed {
+        Some(server) => vec![
+            Change::set(
+                ProfileKey::AuthServerAuthEndpoint,
+                server.authorization_endpoint,
+            ),
+            Change::set(ProfileKey::AuthServerTokenEndpoint, server.token_endpoint),
+            Change::set(ProfileKey::AuthServerDeviceEndpoint, server.device_endpoint),
+        ],
+        None => vec![Change::set(
+            ProfileKey::AuthServer,
+            settings.auth_server.clone(),
+        )],
+    };
     if let GrantChoice::Write(grant) = choice {
         changes.push(Change::set(ProfileKey::GrantType, grant.as_str()));
     }
@@ -280,14 +303,16 @@ pub fn plan(
     }
     if let Some(old) = existing
         .and_then(|e| e.auth_server.as_deref())
-        .filter(|old| *old != settings.auth_server)
+        .filter(|old| settings.fixed.is_none() && *old != settings.auth_server)
     {
         warnings.push(format!(
             "the profile used the authorization server {}; its client_id and client_secret are kept and will now be sent to {}, and aurl will request a new token for this profile",
             old, settings.auth_server
         ));
     }
-    if had(|e| e.auth_server_token_endpoint.is_some() || e.auth_server_auth_endpoint.is_some()) {
+    if settings.fixed.is_none()
+        && had(|e| e.auth_server_token_endpoint.is_some() || e.auth_server_auth_endpoint.is_some())
+    {
         warnings.push(
             "the profile sets auth_server_token_endpoint or auth_server_auth_endpoint explicitly; they take precedence over the server's metadata. Remove them to follow the server"
                 .to_string(),
@@ -323,19 +348,41 @@ pub fn read_secret_from_stdin() -> Result<String, String> {
     Ok(secret.to_string())
 }
 
+fn fixed_metadata(server: &FixedServer) -> AuthServerMetadata {
+    let own = |values: &[&str]| Some(values.iter().map(|v| v.to_string()).collect());
+    AuthServerMetadata {
+        issuer: server.url.to_string(),
+        authorization_endpoint: Some(server.authorization_endpoint.to_string()),
+        device_authorization_endpoint: Some(server.device_endpoint.to_string()),
+        token_endpoint: Some(server.token_endpoint.to_string()),
+        registration_endpoint: None,
+        grant_types_supported: own(&[
+            GrantType::AuthorizationCode.metadata_name(),
+            GrantType::DeviceCode.metadata_name(),
+        ]),
+        code_challenge_methods_supported: own(&["S256"]),
+        scopes_supported: None,
+        token_endpoint_auth_methods_supported: None,
+    }
+}
+
 pub async fn run(
     settings: &InitSettings,
     client: &Client,
     stores: &Stores<'_>,
     read_stdin: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, InitError> {
-    let metadata = discover(client, &settings.auth_server, settings.timeout)
-        .await
-        .map_err(InitError::Discovery)?;
+    let metadata = match &settings.fixed {
+        Some(server) => fixed_metadata(server),
+        None => discover(client, &settings.auth_server, settings.timeout)
+            .await
+            .map_err(InitError::Discovery)?,
+    };
     let existing = stores
         .profiles
         .read(&settings.profile)
         .map_err(InitError::Profile)?;
+    let settings = &with_default_scopes(settings, existing.as_ref());
     let client_secret = match &settings.client_secret {
         Some(SecretInput::Env(name)) => Some(SecretRef::Env(name.clone())),
         Some(SecretInput::Stdin) => Some(SecretRef::Literal(
@@ -370,7 +417,9 @@ pub async fn run(
         warn!("{}", warning);
     }
 
-    if let Err(e) = stores.auth_servers.save(&settings.auth_server, &metadata) {
+    if settings.fixed.is_none()
+        && let Err(e) = stores.auth_servers.save(&settings.auth_server, &metadata)
+    {
         warn!(
             "can not cache the metadata (it will be fetched again when needed): {}",
             e
@@ -378,10 +427,13 @@ pub async fn run(
     }
     let created = existing.is_none();
     if created {
-        let header = format!(
-            "Created by `aurl init --auth-server {}`.",
-            settings.auth_server
-        );
+        let header = match &settings.fixed {
+            Some(server) => format!("Created by `aurl init` for {}.", server.url),
+            None => format!(
+                "Created by `aurl init --auth-server {}`.",
+                settings.auth_server
+            ),
+        };
         stores
             .profiles
             .create(&settings.profile, &header, &plan.changes)
@@ -448,6 +500,10 @@ fn describe(name: &str, created: bool, data: &ProfileData) -> String {
         ProfileKey::AuthServerTokenEndpoint.as_str(),
         text(&data.auth_server_token_endpoint),
     );
+    add(
+        ProfileKey::AuthServerDeviceEndpoint.as_str(),
+        text(&data.auth_server_device_endpoint),
+    );
     lines.join("\n")
 }
 
@@ -461,6 +517,7 @@ mod test {
         InitSettings {
             profile: "dev".to_string(),
             auth_server: "https://idp.example.com".to_string(),
+            fixed: None,
             client_id: Some("abc".to_string()),
             register: false,
             grant: None,
@@ -882,6 +939,60 @@ mod test {
             .to_string();
         assert!(error.contains("Could not register"), "{}", error);
         assert_eq!(profiles.read("dev").unwrap(), None);
+    }
+
+    fn github_settings() -> InitSettings {
+        let Ok(crate::preset::PresetTarget::Fixed(server)) =
+            crate::preset::Preset::GitHub.target(&crate::preset::PresetArgs::default())
+        else {
+            panic!("github is a fixed server");
+        };
+        InitSettings {
+            auth_server: server.url.to_string(),
+            fixed: Some(server),
+            ..settings()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fixed_server_writes_its_endpoints_without_any_request_or_cache() {
+        let dirs = TempDir::new("fixed");
+        let profiles = ProfileStore::new(dirs.path().join("profiles"));
+        let auth_servers = AuthServerStore::new(dirs.path().join("auth_servers"));
+        let stores = Stores {
+            profiles: &profiles,
+            auth_servers: &auth_servers,
+        };
+        let mut s = github_settings();
+        s.grant = Some(GrantType::DeviceCode);
+        let unreachable = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        run(&s, &unreachable, &stores, || Err("unused".to_string()))
+            .await
+            .unwrap();
+        let data = profiles.read("dev").unwrap().unwrap();
+        assert_eq!(data.auth_server, None);
+        assert_eq!(data.grant_type.as_deref(), Some("device_code"));
+        assert_eq!(data.scopes.as_deref(), Some("read:user"));
+        assert_eq!(
+            data.auth_server_device_endpoint.as_deref(),
+            Some("https://github.com/login/device/code")
+        );
+        assert_eq!(
+            data.auth_server_token_endpoint.as_deref(),
+            Some("https://github.com/login/oauth/access_token")
+        );
+        assert!(auth_servers.load("https://github.com").is_none());
+    }
+
+    #[test]
+    fn a_fixed_server_refuses_a_grant_it_does_not_have() {
+        let mut s = github_settings();
+        s.grant = Some(GrantType::ClientCredentials);
+        let error = plan_err(&s, &fixed_metadata(s.fixed.as_ref().unwrap()), None);
+        assert!(error.contains("client_credentials"), "{}", error);
     }
 
     #[test]

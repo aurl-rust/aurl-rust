@@ -5,8 +5,9 @@ use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 
 use crate::cli::AppError;
-use crate::oauth2::AccessTokenError;
+use crate::oauth2::{AccessTokenError, TokenState};
 use crate::request::{RequestError, TokenSource};
+use crate::session::Session;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Format {
@@ -44,6 +45,24 @@ pub fn snippet(curl: &str, token: TokenSource) -> String {
     json!({ "curl": curl, "token": token.as_str() }).to_string()
 }
 
+pub fn session(session: &Session) -> String {
+    let mut out = json!({
+        "profile": session.profile,
+        "grant": session.grant.as_str(),
+        "state": session.state.as_str(),
+        "refresh_token": session.refresh_token,
+        "sign_in_needed": session.sign_in_needed(),
+    });
+    if let TokenState::Valid { expires_in } = session.state {
+        out["expires_in"] = expires_in.into();
+    }
+    out.to_string()
+}
+
+pub fn logout(profile: &str, removed: bool) -> String {
+    json!({ "profile": profile, "removed": removed }).to_string()
+}
+
 pub fn error(e: &AppError) -> String {
     let mut error = Map::new();
     error.insert("code".into(), code(e).into());
@@ -62,7 +81,8 @@ fn code(e: &AppError) -> &'static str {
         AppError::Init(_) => "init",
         AppError::Discovery(_) => "discovery_failed",
         AppError::InvalidOption(_) => "invalid_option",
-        AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired)) => {
+        AppError::TokenCache(_) => "token_cache",
+        AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired(_))) => {
             "auth_required"
         }
         AppError::RequestError(RequestError::OAuth(_)) => "oauth_failed",
@@ -72,13 +92,17 @@ fn code(e: &AppError) -> &'static str {
     }
 }
 
-fn next_action(e: &AppError) -> Option<&'static str> {
-    match code(e) {
-        "auth_required" => Some(
-            "A person must sign in once: run the same command without --non-interactive, then retry.",
-        ),
-        "host_not_allowed" => Some(
-            "Check the URL and the headers. Ask the owner of the profile before changing `allowed_hosts`.",
+fn next_action(e: &AppError) -> Option<String> {
+    match e {
+        AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired(
+            profile,
+        ))) => Some(format!(
+            "A person must sign in once: run `aurl login {}`, then retry.",
+            profile
+        )),
+        AppError::RequestError(RequestError::HostNotAllowed(_)) => Some(
+            "Check the URL and the headers. Ask the owner of the profile before changing `allowed_hosts`."
+                .to_string(),
         ),
         _ => None,
     }
@@ -123,7 +147,9 @@ mod test {
 
     #[test]
     fn needing_a_sign_in_is_auth_required_and_says_what_to_do() {
-        let e = AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired));
+        let e = AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired(
+            "dev".to_string(),
+        )));
         let out = parsed(&error(&e));
         assert_eq!(out["error"]["code"], "auth_required");
         assert!(
@@ -136,7 +162,7 @@ mod test {
             out["error"]["next"]
                 .as_str()
                 .unwrap()
-                .contains("--non-interactive")
+                .contains("`aurl login dev`")
         );
     }
 

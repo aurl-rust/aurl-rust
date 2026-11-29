@@ -26,6 +26,28 @@ pub struct AccessToken {
     ttl: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TokenState {
+    Valid { expires_in: u64 },
+    Expired,
+    Absent,
+}
+
+impl TokenState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TokenState::Valid { .. } => "valid",
+            TokenState::Expired => "expired",
+            TokenState::Absent => "none",
+        }
+    }
+}
+
+pub struct CachedToken {
+    pub state: TokenState,
+    pub refresh_token: bool,
+}
+
 pub struct RefreshToken(String);
 
 impl RefreshToken {
@@ -68,6 +90,15 @@ impl AccessToken {
     pub fn keep_refresh_token(&mut self, used: &RefreshToken) {
         if self.refresh_token().is_none() {
             self.refresh_token = Some(used.0.clone());
+        }
+    }
+
+    fn state_at(&self, now: u64) -> TokenState {
+        match self.ttl {
+            Some(ttl) if self.is_valid_at(now) => TokenState::Valid {
+                expires_in: ttl.saturating_sub(now),
+            },
+            _ => TokenState::Expired,
         }
     }
 
@@ -161,6 +192,37 @@ impl TokenCache {
         }
     }
 
+    pub fn inspect(&self, profile: &str, fingerprint: &str) -> CachedToken {
+        warn_if_others_can_access("token file", &self.file(profile));
+        match self.stored_for(profile, fingerprint) {
+            Some(token) => CachedToken {
+                state: token.state_at(now()),
+                refresh_token: token.refresh_token().is_some(),
+            },
+            None => CachedToken {
+                state: TokenState::Absent,
+                refresh_token: false,
+            },
+        }
+    }
+
+    pub fn contains(&self, profile: &str) -> bool {
+        self.file(profile).exists()
+    }
+
+    pub fn delete(&self, profile: &str) -> Result<bool, CacheError> {
+        let file = self.file(profile);
+        match fs::remove_file(&file) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(CacheError::Io(format!(
+                "can not remove {}: {}",
+                file.display(),
+                e
+            ))),
+        }
+    }
+
     pub async fn lock(&self, profile: &str) -> Option<File> {
         let path = self.dir.join(format!("{}.lock", profile));
         let locked = tokio::task::spawn_blocking(move || open_locked(&path))
@@ -225,9 +287,8 @@ impl TokenCache {
     }
 
     pub fn remove(&self, profile: &str) {
-        match fs::remove_file(self.file(profile)) {
-            Err(e) if e.kind() != ErrorKind::NotFound => warn!("can not remove cache: {}", e),
-            _ => {}
+        if let Err(e) = self.delete(profile) {
+            warn!("{}", e);
         }
     }
 }

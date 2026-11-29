@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Add `aurl login`, `aurl logout` and `aurl status`; `status` exits with 3 when a person must sign in, and the `auth_required` error points to `aurl login`
+- **Breaking:** `login`, `logout` and `status` as the first argument are commands, not URLs
 - Use the refresh token to renew an expired or rejected access token, so `authorization_code` does not open the browser again while the refresh token is accepted
 - A cached token is no longer rewritten when it is used
 - `rust-version` is now 1.89 (file locking in the standard library)

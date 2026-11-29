@@ -22,6 +22,7 @@ mod redact;
 mod report;
 mod request;
 mod secret;
+mod session;
 mod settings;
 #[cfg(test)]
 mod test_support;

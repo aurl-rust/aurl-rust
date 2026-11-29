@@ -367,6 +367,20 @@ impl ProfileStore {
         }
     }
 
+    pub fn contains(&self, name: &str) -> Result<bool, ProfileError> {
+        Ok(self.file(name)?.exists())
+    }
+
+    pub fn not_found(&self, name: &str) -> ProfileError {
+        match self.file(name) {
+            Ok(file) => ProfileError::NotFound {
+                name: name.to_string(),
+                file,
+            },
+            Err(e) => e,
+        }
+    }
+
     pub fn require(&self, name: &str) -> Result<ProfileData, ProfileError> {
         let file = self.file(name)?;
         self.read(name)?.ok_or_else(|| ProfileError::NotFound {

@@ -140,32 +140,6 @@ impl Home {
         self.run_raw(&all)
     }
 
-    fn run_mcp(&self, args: &[&str], lines: &[String]) -> Run {
-        use std::process::Stdio;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_aurl"))
-            .args(args)
-            .env("AURL_CONFIG_DIR", self.0.join("config"))
-            .env("AURL_STATE_DIR", self.0.join("state"))
-            .env("NO_PROXY", "127.0.0.1,localhost")
-            .env("no_proxy", "127.0.0.1,localhost")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        for line in lines {
-            writeln!(stdin, "{line}").unwrap();
-        }
-        drop(stdin);
-        let output = child.wait_with_output().unwrap();
-        Run {
-            code: output.status.code(),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
-        }
-    }
-
     fn run_raw(&self, args: &[&str]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_aurl"))
             .args(args)
@@ -564,81 +538,4 @@ fn exec_refuses_a_profile_with_allowed_hosts() {
     run.assert_no_secret(1);
     assert!(run.stderr.contains("allowed_hosts"), "{}", run.stderr);
     assert!(server.requests().is_empty(), "no token is requested");
-}
-
-fn restricted_profile(base: &str) -> Home {
-    Home::new(&format!(
-        "grant_type = \"client_credentials\"\nclient_id = \"abc\"\nclient_secret = \"SECRET-S\"\nscopes = \"read\"\nauth_server_token_endpoint = \"{base}/token\"\nallowed_hosts = [\"127.0.0.1\"]\n"
-    ))
-}
-
-fn mcp_call(id: u32, url: &str) -> String {
-    serde_json_line(id, url)
-}
-
-fn serde_json_line(id: u32, url: &str) -> String {
-    format!(
-        r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"request","arguments":{{"url":"{url}","headers":{{"X-Api-Key":"SECRET-K"}}}}}}}}"#
-    )
-}
-
-#[test]
-fn the_mcp_server_sends_requests_without_showing_the_token_or_sensitive_headers() {
-    let server = Server::start(vec![route("/token", 200, TOKEN), route("/api", 200, "ok")]);
-    let home = restricted_profile(&server.base);
-    let other_host = server.base.replace("127.0.0.1", "localhost");
-
-    let run = home.run_mcp(
-        &["mcp", "serve", "-p", "dev", "--timeout", "5"],
-        &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.to_string(),
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.to_string(),
-            mcp_call(3, &format!("{}/api", server.base)),
-            mcp_call(4, &format!("{other_host}/api")),
-        ],
-    );
-
-    run.assert_no_secret(0);
-    let responses: Vec<&str> = run.stdout.lines().collect();
-    assert_eq!(responses.len(), 4, "{}", run.stdout);
-    assert!(responses[0].contains("\"serverInfo\""), "{}", responses[0]);
-    assert!(responses[1].contains("\"request\""), "{}", responses[1]);
-    assert!(
-        responses[2].contains("\\\"status\\\":200"),
-        "{}",
-        responses[2]
-    );
-    assert!(
-        responses[2].contains("\\\"body\\\":\\\"ok\\\""),
-        "{}",
-        responses[2]
-    );
-    assert!(responses[2].contains("<redacted>"), "{}", responses[2]);
-    assert!(
-        responses[3].contains("\"isError\":true"),
-        "{}",
-        responses[3]
-    );
-    let requests = server.requests();
-    assert_eq!(
-        requests.len(),
-        2,
-        "the second call sends nothing: {requests:?}"
-    );
-    assert!(requests[1].contains("Bearer SECRET-T"), "{}", requests[1]);
-    assert!(requests[1].contains("SECRET-K"), "{}", requests[1]);
-}
-
-#[test]
-fn the_mcp_server_refuses_a_profile_without_allowed_hosts() {
-    let server = Server::start(vec![route("/token", 200, TOKEN)]);
-    let home = Home::client_credentials(&format!("{}/token", server.base));
-
-    let run = home.run_mcp(&["mcp", "serve", "-p", "dev"], &[]);
-
-    run.assert_no_secret(1);
-    assert!(run.stderr.contains("allowed_hosts"), "{}", run.stderr);
-    assert_eq!(run.stdout, "");
-    assert!(server.requests().is_empty());
 }

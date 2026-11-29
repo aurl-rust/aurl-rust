@@ -15,7 +15,6 @@ mod fsutil;
 mod host_pattern;
 mod init;
 mod logger;
-mod mcp;
 mod oauth2;
 mod options;
 mod output;

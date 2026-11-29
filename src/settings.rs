@@ -62,14 +62,6 @@
 //! | `--callback-port` / `--timeout` | `callback_port` / `timeout` | トークン取得                  |
 //! | `-- <COMMAND>...`          | `program` / `args`        | `cli::execute_exec`                    |
 //!
-//! `aurl mcp serve` のオプションは [`McpSettings::resolve`] で変換する。
-//!
-//! | オプション                 | 設定                      | 使う場所                               |
-//! |----------------------------|---------------------------|----------------------------------------|
-//! | `-p, --profile`            | `profiles`                | 公開するプロファイル（`allowed_hosts` 必須） |
-//! | `--read-only`              | `read_only`               | `mcp::RequestCall::parse`（メソッドの制限） |
-//! | `--timeout`                | `timeout_secs`            | 各リクエストのタイムアウト             |
-//!
 //! `aurl skill` のオプションは [`SkillSettings::resolve`] で変換する。
 //!
 //! | オプション                 | 設定                      | 使う場所                               |
@@ -97,9 +89,9 @@ use crate::exec::is_valid_env_name;
 use crate::host_pattern::HostPatternError;
 use crate::oauth2::{GrantType, OAuth2Config, RedirectDefaults};
 use crate::options::{
-    ExecOpts, FollowRedirects, InitOpts, LoginOpts, LogoutOpts, McpAction, McpOpts, Opts,
-    PresetService, ProfileAction, ProfileArgs, ProfileOpts, SkillAction, SkillAgent, SkillOpts,
-    SkillScope, SkillTargetArgs, StatusOpts,
+    ExecOpts, FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, PresetService, ProfileAction,
+    ProfileArgs, ProfileOpts, SkillAction, SkillAgent, SkillOpts, SkillScope, SkillTargetArgs,
+    StatusOpts,
 };
 use crate::output::Type as OutputMode;
 use crate::preset::{FixedServer, Preset, PresetArgs, PresetTarget};
@@ -334,37 +326,6 @@ pub struct ExecSettings {
     pub timeout: Duration,
     pub program: String,
     pub args: Vec<String>,
-}
-
-#[derive(Debug)]
-pub struct McpSettings {
-    pub profiles: Vec<String>,
-    pub read_only: bool,
-    pub timeout_secs: u64,
-}
-
-impl McpSettings {
-    pub fn resolve(opts: McpOpts) -> Result<McpSettings, SettingsError> {
-        let McpAction::Serve {
-            profile,
-            read_only,
-            timeout,
-        } = opts.action;
-        let mut profiles: Vec<String> = Vec::new();
-        for name in profile {
-            if !is_valid_name(&name) {
-                return Err(SettingsError::Profile(ProfileError::InvalidName(name)));
-            }
-            if !profiles.contains(&name) {
-                profiles.push(name);
-            }
-        }
-        Ok(McpSettings {
-            profiles,
-            read_only,
-            timeout_secs: timeout,
-        })
-    }
 }
 
 #[derive(Debug)]

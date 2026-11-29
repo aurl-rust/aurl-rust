@@ -256,36 +256,6 @@ pub struct ExecOpts {
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "aurl mcp",
-    about = "Serve aurl as a Model Context Protocol server",
-    arg_required_else_help = true
-)]
-pub struct McpOpts {
-    #[command(subcommand)]
-    pub action: McpAction,
-    /// Print debug logs (to stderr)
-    #[arg(short, long, global = true)]
-    pub verbose: bool,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum McpAction {
-    /// Serve the `request` tool on stdin and stdout. The agent never sees the token. Only profiles with allowed_hosts are served
-    Serve {
-        /// Profile to serve. Can be repeated
-        #[arg(short, long, required = true, value_name = "PROFILE")]
-        profile: Vec<String>,
-        /// Allow only GET, HEAD and OPTIONS
-        #[arg(long)]
-        read_only: bool,
-        /// Timeout in seconds for the token request and each API request
-        #[arg(long, default_value = "30")]
-        timeout: u64,
-    },
-}
-
-#[derive(Parser, Debug)]
-#[command(
     name = "aurl logout",
     about = "Remove the cached tokens of a profile (they are not revoked at the authorization server)"
 )]
@@ -432,7 +402,6 @@ pub enum Command {
     Logout(LogoutOpts),
     Status(StatusOpts),
     Exec(ExecOpts),
-    Mcp(McpOpts),
     Profile(ProfileOpts),
     Skill(SkillOpts),
 }
@@ -446,7 +415,6 @@ impl Command {
             Command::Logout(opts) => opts.verbose,
             Command::Status(opts) => opts.verbose,
             Command::Exec(opts) => opts.verbose,
-            Command::Mcp(opts) => opts.verbose,
             Command::Profile(opts) => opts.verbose,
             Command::Skill(opts) => opts.verbose,
         }
@@ -459,7 +427,7 @@ impl Command {
             Command::Login(opts) => opts.json,
             Command::Logout(opts) => opts.json,
             Command::Status(opts) => opts.json,
-            Command::Exec(_) | Command::Mcp(_) => false,
+            Command::Exec(_) => false,
             Command::Profile(opts) => opts.json,
             Command::Skill(opts) => opts.json,
         }
@@ -480,7 +448,6 @@ fn try_parse_command(args: Vec<String>) -> Result<Command, clap::Error> {
         Some("logout") => subcommand(args).map(Command::Logout),
         Some("status") => subcommand(args).map(Command::Status),
         Some("exec") => subcommand(args).map(Command::Exec),
-        Some("mcp") => subcommand(args).map(Command::Mcp),
         Some("profile") => subcommand(args).map(Command::Profile),
         Some("skill") => subcommand(args).map(Command::Skill),
         _ => Opts::try_parse_from(args).map(Command::Request),

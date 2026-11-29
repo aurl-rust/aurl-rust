@@ -12,7 +12,6 @@ use crate::request::modifier::{RequestModifier, auth_header, body, headers, time
 use crate::request::response::{Response, TokenSource};
 use crate::settings::Settings;
 
-#[derive(Clone)]
 pub struct Clients {
     pub internal: Client,
     pub api: Client,

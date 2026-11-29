@@ -407,6 +407,35 @@ fn a_secret_command_logs_no_secret() {
 }
 
 #[test]
+fn a_keychain_reference_logs_no_secret_and_names_only_the_item() {
+    let server = Server::start(vec![route("/token", 200, TOKEN), route("/api", 200, "ok")]);
+    let url = api_url(&server.base);
+    let home = Home::new(&format!(
+        "grant_type = \"client_credentials\"\nclient_id = \"abc\"\nclient_secret = {{ keychain = {{ service = \"aurl-test-no-such-service\", account = \"idp\" }} }}\nscopes = \"read\"\nauth_server_token_endpoint = \"{}/token\"\n",
+        server.base
+    ));
+
+    let mut args = vec!["--json"];
+    args.extend(verbose(&url));
+    let run = home.run(&args);
+
+    run.assert_no_secret(1);
+    assert!(
+        run.stdout.contains("aurl-test-no-such-service"),
+        "{}",
+        run.stdout
+    );
+    assert!(server.requests().is_empty());
+    let shown = home.run_raw(&["profile", "show", "dev"]);
+    shown.assert_no_secret(0);
+    assert!(
+        shown.stdout.contains("aurl-test-no-such-service"),
+        "{}",
+        shown.stdout
+    );
+}
+
+#[test]
 fn refused_host_logs_no_secret() {
     let server = Server::start(vec![route("/token", 200, TOKEN)]);
     let home = Home::client_credentials(&format!("{}/token", server.base));

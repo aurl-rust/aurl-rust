@@ -11,6 +11,7 @@ use crate::doctor::{self, Check, Status};
 use crate::error_chain::HttpError;
 use crate::exec::{self, ExecError};
 use crate::init::{InitError, Stores, read_secret_from_stdin};
+use crate::keychain::{OsKeychain, Presence, SecretStore};
 use crate::oauth2::{
     AccessTokenError, CacheError, ConfigError, Endpoints, GrantType, OAuth2Config, TokenCache,
     needs_discovery,
@@ -25,13 +26,14 @@ use crate::report::{self, Format};
 use crate::request::{
     Clients, Dispatcher, RequestError, Response, TokenAccess, same_origin_redirect_policy,
 };
+use crate::secret::SecretRef;
 use crate::session::Session;
 use crate::settings::{
     ExecSettings, InitSettings, LoginSettings, LogoutSettings, ProfileSettings, ProfileTask,
     Settings, SettingsError, SkillSettings, SkillTask, StatusSettings,
 };
 use crate::skill::{self, Roots, SkillError};
-use crate::version;
+use crate::version::{self, Version};
 
 #[derive(Debug)]
 pub enum AppError {
@@ -351,7 +353,7 @@ async fn execute_profile(opts: ProfileOpts) -> Result<Outcome, AppError> {
         ),
         ProfileTask::Show(name) => {
             let data = profiles.require(&name).map_err(AppError::Profile)?;
-            profile_view::show(&name, &data, settings.format)
+            profile_view::show(&name, &data, Version::running(), settings.format)
         }
         ProfileTask::Doctor { profile, timeout } => {
             let client = build_client(internal_client_builder())?;
@@ -369,6 +371,20 @@ async fn execute_profile(opts: ProfileOpts) -> Result<Outcome, AppError> {
         }
     };
     Ok(Outcome::completed(body))
+}
+
+async fn keychain_presence(secret: Option<&SecretRef>, timeout: Duration) -> Option<Presence> {
+    let Some(SecretRef::Keychain(item)) = secret else {
+        return None;
+    };
+    Some(
+        tokio::time::timeout(timeout, OsKeychain.presence(item))
+            .await
+            .unwrap_or(Presence::Unknown(format!(
+                "no answer in {} seconds",
+                timeout.as_secs()
+            ))),
+    )
 }
 
 async fn doctor_checks(
@@ -389,6 +405,13 @@ async fn doctor_checks(
             return checks;
         }
     };
+    if let Some(check) = doctor::aurl_version(name, &data, Version::running()) {
+        let unmet = check.status == Status::Fail;
+        checks.push(check);
+        if unmet {
+            return checks;
+        }
+    }
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let endpoints = match endpoints_for(&data, client, &auth_servers, timeout).await {
         Ok((endpoints, origin)) => {
@@ -424,16 +447,20 @@ async fn doctor_checks(
         checks.extend(doctor::server_support(grant, &metadata));
     }
     let env_is_set = |var: &str| std::env::var_os(var).is_some();
+    let client_secret_presence = keychain_presence(data.client_secret.as_ref(), timeout).await;
     checks.push(doctor::secret_available(
         "client_secret",
         data.client_secret.as_ref(),
         env_is_set,
+        client_secret_presence.as_ref(),
     ));
     if grant == GrantType::Password {
+        let password_presence = keychain_presence(data.password.as_ref(), timeout).await;
         checks.push(doctor::secret_available(
             "password",
             data.password.as_ref(),
             env_is_set,
+            password_presence.as_ref(),
         ));
     }
     checks.push(
@@ -487,6 +514,8 @@ async fn load_profile(
 ) -> Result<LoadedProfile, AppError> {
     let data = ProfileStore::new(paths.profiles_dir())
         .require(name)
+        .map_err(AppError::Profile)?;
+    data.check_aurl_version(name, Version::running())
         .map_err(AppError::Profile)?;
     let (endpoints, origin) = endpoints_for(&data, client, auth_servers, timeout).await?;
     let config = OAuth2Config::from_profile(&data, &endpoints).map_err(AppError::Config)?;
@@ -1503,6 +1532,60 @@ mod test {
             .unwrap();
         let result = run_request(opts, &paths, clients()).await;
         (result, received)
+    }
+
+    async fn with_min_aurl_version(
+        name: &str,
+        required: &str,
+    ) -> (Result<(), AppError>, Result<Outcome, AppError>, usize) {
+        let (listener, base) = bind();
+        let received = serve(listener, routes(&base, 200, true));
+        let (paths, _dir) = profile_in(
+            name,
+            &base,
+            vec![Change::set(ProfileKey::MinAurlVersion, required)],
+        );
+        let client = client();
+        let loaded = load_profile(
+            "dev",
+            &paths,
+            &client,
+            &AuthServerStore::new(paths.auth_servers_dir()),
+            TIMEOUT,
+        )
+        .await
+        .map(|_| ());
+        let request = run_request(request(&base), &paths, clients()).await;
+        let seen = received.lock().unwrap().len();
+        (loaded, request, seen)
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_needs_a_newer_aurl_is_refused_before_any_network_use() {
+        let (loaded, request, seen) = with_min_aurl_version("min-version-newer", "999.0.0").await;
+
+        for result in [loaded.map(|_| ()), request.map(|_| ())] {
+            let message = match result {
+                Err(AppError::Profile(e @ ProfileError::RequiresNewerAurl { .. })) => e.to_string(),
+                other => panic!("{:?}", other),
+            };
+            assert!(
+                message.starts_with("profile `dev` requires aurl 999.0.0 or later (running "),
+                "{}",
+                message
+            );
+        }
+        assert_eq!(seen, 0);
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_needs_the_running_aurl_or_older_is_used() {
+        let running = Version::running().to_string();
+        let (loaded, request, seen) = with_min_aurl_version("min-version-equal", &running).await;
+
+        assert!(loaded.is_ok(), "{:?}", loaded);
+        assert_eq!(request.unwrap().body, r#"{"ok":true}"#);
+        assert!(seen > 0);
     }
 
     #[tokio::test]

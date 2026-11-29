@@ -8,16 +8,29 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Value};
 use crate::fsutil::{
     CreateError, create_private_new, warn_if_others_can_access, write_private_atomic,
 };
+use crate::keychain::KeychainItem;
 use crate::secret::{CommandLine, SecretRef};
+use crate::version::Version;
 
 #[derive(Debug, PartialEq)]
 pub enum ProfileError {
     InvalidName(String),
     Exists(String),
-    NotFound { name: String, file: PathBuf },
+    NotFound {
+        name: String,
+        file: PathBuf,
+    },
     Io(String),
     Syntax(String),
-    InvalidField { key: String, message: String },
+    InvalidField {
+        key: String,
+        message: String,
+    },
+    RequiresNewerAurl {
+        name: String,
+        required: Version,
+        running: Version,
+    },
 }
 
 impl Display for ProfileError {
@@ -41,6 +54,15 @@ impl Display for ProfileError {
             ProfileError::InvalidField { key, message } => {
                 write!(f, "Invalid profile: `{}` {}", key, message)
             }
+            ProfileError::RequiresNewerAurl {
+                name,
+                required,
+                running,
+            } => write!(
+                f,
+                "profile `{}` requires aurl {} or later (running {})",
+                name, required, running
+            ),
         }
     }
 }
@@ -59,6 +81,7 @@ pub fn is_valid_name(name: &str) -> bool {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProfileData {
+    pub min_aurl_version: Option<Version>,
     pub auth_server: Option<String>,
     pub grant_type: Option<String>,
     pub client_id: Option<String>,
@@ -81,6 +104,7 @@ pub struct ProfileData {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileKey {
+    MinAurlVersion,
     AuthServer,
     GrantType,
     ClientId,
@@ -102,7 +126,8 @@ pub enum ProfileKey {
 }
 
 impl ProfileKey {
-    pub const ALL: [ProfileKey; 18] = [
+    pub const ALL: [ProfileKey; 19] = [
+        ProfileKey::MinAurlVersion,
         ProfileKey::AuthServer,
         ProfileKey::GrantType,
         ProfileKey::ClientId,
@@ -125,6 +150,7 @@ impl ProfileKey {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            ProfileKey::MinAurlVersion => "min_aurl_version",
             ProfileKey::AuthServer => "auth_server",
             ProfileKey::GrantType => "grant_type",
             ProfileKey::ClientId => "client_id",
@@ -160,6 +186,7 @@ impl ProfileData {
         let string = |key: ProfileKey| string_field(&doc, key);
         let secret = |key: ProfileKey| secret_field(&doc, key);
         Ok(ProfileData {
+            min_aurl_version: version_field(&doc, ProfileKey::MinAurlVersion)?,
             auth_server: string(ProfileKey::AuthServer)?,
             grant_type: string(ProfileKey::GrantType)?,
             client_id: string(ProfileKey::ClientId)?,
@@ -180,6 +207,35 @@ impl ProfileData {
             allowed_hosts: string_list_field(&doc, ProfileKey::AllowedHosts)?,
         })
     }
+}
+
+impl ProfileData {
+    pub fn check_aurl_version(&self, name: &str, running: Version) -> Result<(), ProfileError> {
+        match self.min_aurl_version {
+            Some(required) if running < required => Err(ProfileError::RequiresNewerAurl {
+                name: name.to_string(),
+                required,
+                running,
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn version_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<Version>, ProfileError> {
+    let key = key.as_str();
+    let Some(item) = doc.get(key) else {
+        return Ok(None);
+    };
+    item.as_str()
+        .and_then(|text| text.parse().ok())
+        .map(Some)
+        .ok_or_else(|| {
+            invalid(
+                key,
+                "must be a string of three decimal numbers such as \"1.2.0\" (no pre-release or build part)",
+            )
+        })
 }
 
 fn invalid(key: &str, message: &str) -> ProfileError {
@@ -266,10 +322,18 @@ fn secret_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<SecretRef>,
                     "`cmd` must be an array of strings: the program and its arguments",
                 )
             }),
+        (Some(("keychain", value)), None) => keychain_item(value)
+            .map(|item| Some(SecretRef::Keychain(item)))
+            .ok_or_else(|| {
+                invalid(
+                    key,
+                    "`keychain` must be a table with a non-empty `service` (without `/`) and a non-empty `account` (strings), for example { keychain = { service = \"aurl\", account = \"idp\" } }",
+                )
+            }),
         (Some((source, _)), None) => Err(invalid(
             key,
             &format!(
-                "has an unsupported source `{}` (supported: env, cmd)",
+                "has an unsupported source `{}` (supported: env, cmd, keychain)",
                 source
             ),
         )),
@@ -278,6 +342,15 @@ fn secret_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<SecretRef>,
             "must have exactly one source such as { env = \"NAME\" }",
         )),
     }
+}
+
+fn keychain_item(value: &Item) -> Option<KeychainItem> {
+    let table = value.as_table_like()?;
+    if table.len() != 2 {
+        return None;
+    }
+    let text = |name: &str| table.get(name)?.as_str();
+    KeychainItem::new(text("service")?, text("account")?)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -323,6 +396,14 @@ fn to_value(value: &FieldValue) -> Value {
                 .collect::<Array>();
             let mut table = InlineTable::new();
             table.insert("cmd", Value::Array(words));
+            Value::InlineTable(table)
+        }
+        FieldValue::Secret(SecretRef::Keychain(item)) => {
+            let mut inner = InlineTable::new();
+            inner.insert("service", Value::from(item.service()));
+            inner.insert("account", Value::from(item.account()));
+            let mut table = InlineTable::new();
+            table.insert("keychain", Value::InlineTable(inner));
             Value::InlineTable(table)
         }
     }
@@ -626,9 +707,9 @@ mod test {
             other => panic!("expected InvalidField, got {:?}", other),
         };
         assert_eq!(key_message("client_id = 1").0, "client_id");
-        let (key, message) = key_message("client_secret = { keychain = \"item\" }");
+        let (key, message) = key_message("client_secret = { vault = \"item\" }");
         assert_eq!(key, "client_secret");
-        assert!(message.contains("`keychain`") && message.contains("env, cmd"));
+        assert!(message.contains("`vault`") && message.contains("env, cmd, keychain"));
         assert_eq!(key_message("client_secret = { }").0, "client_secret");
         assert_eq!(
             key_message("client_secret = { env = \"A\", cmd = \"b\" }").0,
@@ -639,6 +720,68 @@ mod test {
             ProfileData::parse("this is not toml"),
             Err(ProfileError::Syntax(_))
         ));
+    }
+
+    #[test]
+    fn parse_reads_the_minimum_aurl_version() {
+        let data = ProfileData::parse("min_aurl_version = \"1.2.0\"\n").unwrap();
+        assert_eq!(data.min_aurl_version, Some(Version::new(1, 2, 0)));
+        assert_eq!(ProfileData::parse("").unwrap().min_aurl_version, None);
+    }
+
+    #[test]
+    fn parse_rejects_a_minimum_aurl_version_that_is_not_three_numbers() {
+        for text in [
+            "min_aurl_version = 1",
+            "min_aurl_version = 1.2",
+            "min_aurl_version = \"1.2\"",
+            "min_aurl_version = \"1.2.0-rc.1\"",
+            "min_aurl_version = \"1.2.0+b\"",
+            "min_aurl_version = \"v1.2.0\"",
+            "min_aurl_version = \"\"",
+        ] {
+            match ProfileData::parse(text) {
+                Err(ProfileError::InvalidField { key, .. }) => {
+                    assert_eq!(key, "min_aurl_version", "{}", text)
+                }
+                other => panic!("{}: {:?}", text, other),
+            }
+        }
+    }
+
+    #[test]
+    fn a_profile_needs_an_aurl_that_is_at_least_the_minimum_version() {
+        let data = ProfileData::parse("min_aurl_version = \"1.2.0\"\n").unwrap();
+        let check = |running: Version| data.check_aurl_version("idp", running);
+        assert_eq!(
+            check(Version::new(1, 1, 9)).unwrap_err().to_string(),
+            "profile `idp` requires aurl 1.2.0 or later (running 1.1.9)"
+        );
+        assert_eq!(check(Version::new(1, 2, 0)), Ok(()));
+        assert_eq!(check(Version::new(1, 2, 1)), Ok(()));
+        assert_eq!(check(Version::new(2, 0, 0)), Ok(()));
+        let none = ProfileData::parse("").unwrap();
+        assert_eq!(none.check_aurl_version("idp", Version::ZERO), Ok(()));
+    }
+
+    #[test]
+    fn update_keeps_the_minimum_aurl_version() {
+        let t = TempStore::new("update-min-version");
+        fs::create_dir_all(t.path("")).unwrap();
+        fs::write(
+            t.path("dev.toml"),
+            "min_aurl_version = \"9.0.0\" # needs a newer aurl\nclient_id = \"a\"\n",
+        )
+        .unwrap();
+        t.store
+            .update("dev", &[Change::set(ProfileKey::ClientId, "b")])
+            .unwrap();
+        let text = fs::read_to_string(t.path("dev.toml")).unwrap();
+        assert!(text.contains("min_aurl_version = \"9.0.0\" # needs a newer aurl"));
+        assert_eq!(
+            t.store.require("dev").unwrap().min_aurl_version,
+            Some(Version::new(9, 0, 0))
+        );
     }
 
     #[test]
@@ -812,7 +955,55 @@ mod test {
         assert!(!is_valid_name(&"a".repeat(MAX_NAME_LEN + 1)));
     }
 
+    fn keychain_key_message(text: &str) -> String {
+        match ProfileData::parse(text) {
+            Err(ProfileError::InvalidField { key, message }) => {
+                assert_eq!(key, "client_secret");
+                message
+            }
+            other => panic!("expected InvalidField, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_keychain_reference_needs_a_non_empty_service_and_account_and_nothing_else() {
+        let data = ProfileData::parse(
+            "client_secret = { keychain = { service = \"aurl\", account = \"idp/client_secret\" } }",
+        )
+        .unwrap();
+        assert_eq!(
+            data.client_secret,
+            Some(SecretRef::Keychain(
+                KeychainItem::new("aurl", "idp/client_secret").unwrap()
+            ))
+        );
+        for bad in [
+            "{ keychain = \"item\" }",
+            "{ keychain = { service = \"aurl\" } }",
+            "{ keychain = { account = \"idp\" } }",
+            "{ keychain = { service = \"\", account = \"idp\" } }",
+            "{ keychain = { service = \"aurl\", account = \"\" } }",
+            "{ keychain = { service = \"aurl\", account = 1 } }",
+            "{ keychain = { service = \"a/b\", account = \"c\" } }",
+            "{ keychain = { service = \"aurl\", account = \"idp\", extra = \"x\" } }",
+        ] {
+            let message = keychain_key_message(&format!("client_secret = {}", bad));
+            assert!(message.contains("`keychain`"), "{}: {}", bad, message);
+        }
+    }
+
     proptest! {
+        #[test]
+        fn a_keychain_reference_round_trips_for_any_service_and_account(
+            service in "[^/]+",
+            account in ".+",
+        ) {
+            let item = KeychainItem::new(service, account).unwrap();
+            let value = to_value(&FieldValue::Secret(SecretRef::Keychain(item.clone())));
+            let data = ProfileData::parse(&format!("client_secret = {}", value)).unwrap();
+            prop_assert_eq!(data.client_secret, Some(SecretRef::Keychain(item)));
+        }
+
         #[test]
         fn a_valid_name_always_stays_inside_the_profiles_dir(name in "\\PC{0,80}") {
             let store = ProfileStore::new(PathBuf::from("/base/profiles"));

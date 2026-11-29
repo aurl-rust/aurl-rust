@@ -406,6 +406,11 @@ fn describe_secret(secret: &SecretRef) -> String {
     match secret {
         SecretRef::Literal(_) => quote("***"),
         SecretRef::Env(name) => format!("{{ env = {} }}", quote(name)),
+        SecretRef::Keychain(item) => format!(
+            "{{ keychain = {{ service = {}, account = {} }} }}",
+            quote(item.service()),
+            quote(item.account())
+        ),
         SecretRef::Command(line) => {
             let args = line.args().iter().map(|_| quote("***"));
             let words: Vec<String> = std::iter::once(quote(line.program())).chain(args).collect();

@@ -4,6 +4,7 @@ use crate::oauth2::OAuth2Config;
 use crate::profile::{ProfileData, ProfileKey};
 use crate::report::Format;
 use crate::secret::SecretRef;
+use crate::version::Version;
 
 const REDACTED: &str = "<redacted>";
 
@@ -12,6 +13,9 @@ fn secret_json(secret: &SecretRef) -> Value {
         SecretRef::Literal(_) => json!(REDACTED),
         SecretRef::Env(name) => json!({ "env": name }),
         SecretRef::Command(line) => json!({ "cmd": line.program() }),
+        SecretRef::Keychain(item) => {
+            json!({ "keychain": { "service": item.service(), "account": item.account() } })
+        }
     }
 }
 
@@ -20,6 +24,11 @@ fn secret_text(secret: &SecretRef) -> String {
         SecretRef::Literal(_) => REDACTED.to_string(),
         SecretRef::Env(name) => format!("{{ env = {:?} }}", name),
         SecretRef::Command(line) => format!("{{ cmd = {:?} }} (arguments hidden)", line.program()),
+        SecretRef::Keychain(item) => format!(
+            "{{ keychain = {{ service = {:?}, account = {:?} }} }}",
+            item.service(),
+            item.account()
+        ),
     }
 }
 
@@ -32,6 +41,9 @@ fn entries(data: &ProfileData) -> Vec<(ProfileKey, Value, String)> {
         .into_iter()
         .filter_map(|key| {
             let found = match key {
+                ProfileKey::MinAurlVersion => data
+                    .min_aurl_version
+                    .map(|v| (json!(v.to_string()), format!("{:?}", v.to_string()))),
                 ProfileKey::AuthServer => string(&data.auth_server),
                 ProfileKey::GrantType => string(&data.grant_type),
                 ProfileKey::ClientId => string(&data.client_id),
@@ -63,20 +75,31 @@ pub fn list(names: &[String], format: Format) -> String {
     }
 }
 
-pub fn show(name: &str, data: &ProfileData, format: Format) -> String {
+pub fn show(name: &str, data: &ProfileData, running: Version, format: Format) -> String {
     let entries = entries(data);
+    let unsupported = data
+        .check_aurl_version(name, running)
+        .err()
+        .map(|e| e.to_string());
     match format {
-        Format::Plain => entries
-            .into_iter()
-            .map(|(key, _, text)| format!("{} = {}", key.as_str(), text))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Format::Plain => {
+            let mut lines: Vec<String> = entries
+                .into_iter()
+                .map(|(key, _, text)| format!("{} = {}", key.as_str(), text))
+                .collect();
+            lines.extend(unsupported.map(|message| format!("# unsupported: {}", message)));
+            lines.join("\n")
+        }
         Format::Json => {
             let settings: Map<String, Value> = entries
                 .into_iter()
                 .map(|(key, value, _)| (key.as_str().to_string(), value))
                 .collect();
-            json!({ "profile": name, "settings": settings }).to_string()
+            let mut shown = json!({ "profile": name, "settings": settings });
+            if let Some(message) = unsupported {
+                shown["unsupported"] = json!(message);
+            }
+            shown.to_string()
         }
     }
 }
@@ -117,7 +140,7 @@ mod test {
     #[test]
     fn a_literal_secret_is_never_shown() {
         for format in [Format::Plain, Format::Json] {
-            let text = show("dev", &data(), format);
+            let text = show("dev", &data(), Version::running(), format);
             assert!(!text.contains("SECRET-literal"), "{}", text);
             assert!(text.contains("<redacted>"), "{}", text);
             assert!(text.contains("PW"), "{}", text);
@@ -129,17 +152,53 @@ mod test {
         let data =
             ProfileData::parse(r#"client_secret = { cmd = ["pass", "SECRET-arg"] }"#).unwrap();
         for format in [Format::Plain, Format::Json] {
-            let text = show("dev", &data, format);
+            let text = show("dev", &data, Version::running(), format);
             assert!(text.contains("pass"), "{}", text);
             assert!(!text.contains("SECRET-arg"), "{}", text);
         }
     }
 
     #[test]
+    fn a_keychain_secret_shows_the_item_in_both_formats() {
+        let data = ProfileData::parse(
+            r#"client_secret = { keychain = { service = "aurl", account = "idp" } }"#,
+        )
+        .unwrap();
+        let plain = show("dev", &data, Version::running(), Format::Plain);
+        assert!(plain.contains("service = \"aurl\"") && plain.contains("account = \"idp\""));
+        let json = show("dev", &data, Version::running(), Format::Json);
+        assert!(
+            json.contains(r#""keychain":{"account":"idp","service":"aurl"}"#),
+            "{}",
+            json
+        );
+    }
+
+    #[test]
     fn show_lists_only_the_keys_that_are_set() {
-        let text = show("dev", &data(), Format::Plain);
+        let text = show("dev", &data(), Version::running(), Format::Plain);
         assert_eq!(text.lines().count(), 4, "{}", text);
         assert!(text.starts_with("client_id = \"cid\""), "{}", text);
+    }
+
+    #[test]
+    fn show_says_when_this_aurl_is_too_old_for_the_profile() {
+        let data = ProfileData::parse("min_aurl_version = \"1.2.0\"\nclient_id = \"cid\"").unwrap();
+        let old = Version::new(1, 1, 0);
+        let plain = show("idp", &data, old, Format::Plain);
+        assert!(plain.contains("min_aurl_version = \"1.2.0\""), "{}", plain);
+        assert!(
+            plain.ends_with(
+                "# unsupported: profile `idp` requires aurl 1.2.0 or later (running 1.1.0)"
+            ),
+            "{}",
+            plain
+        );
+        let json: Value = serde_json::from_str(&show("idp", &data, old, Format::Json)).unwrap();
+        assert_eq!(json["settings"]["min_aurl_version"], "1.2.0");
+        assert!(json["unsupported"].as_str().unwrap().contains("1.2.0"));
+        let met = show("idp", &data, Version::new(1, 2, 0), Format::Json);
+        assert!(!met.contains("unsupported"), "{}", met);
     }
 
     #[test]

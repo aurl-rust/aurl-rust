@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Add `min_aurl_version = "X.Y.Z"` to the profile. An older aurl refuses to use the profile instead of ignoring keys it does not know. Only versions that include this key honor it: 1.0.1 and earlier ignore it
+- Add `keychain` as a secret source: `client_secret = { keychain = { service = "aurl", account = "idp" } }`. On macOS aurl reads the item with `/usr/bin/security`, on Windows from Credential Manager. `aurl profile doctor` checks that the item exists without reading it. `service` must not contain `/` (so the Windows target name `<service>/<account>` is unambiguous), and a Windows value with a line break is refused, as on macOS
 ## [1.0.1] - 2026-11-29
 
 - Add `aurl --version` (and `-V`), which prints `aurl <version>`

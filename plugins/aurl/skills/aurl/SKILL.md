@@ -10,7 +10,7 @@ description: Call HTTP APIs protected by OAuth2 with the aurl command. Use it wh
 ## Rules
 
 - **Never read, print, copy or commit** anything under `~/.config/aurl/` or `~/.local/state/aurl/` (or the directories in `AURL_CONFIG_DIR` / `AURL_STATE_DIR`). They hold client secrets, access tokens and refresh tokens. This includes `cat`, `ls`, `grep`, an editor or a file-reading tool on those paths. To look at a profile, run `aurl profile show <name>`: it hides secrets. To look at a token, run `aurl status <name>`: it shows only whether a token is valid.
-- Never put a secret in a command line, a file you create or your reply. Refer to it by an environment variable: `--client-secret-env NAME` writes `{ env = "NAME" }` to the profile.
+- Never put a secret in a command line, a file you create or your reply. Refer to it by an environment variable: `--client-secret-env NAME` writes `{ env = "NAME" }` to the profile. A profile may also refer to the OS keychain (`{ keychain = { service = "...", account = "..." } }`); `aurl profile show` shows only the service and account.
 - Never ask for, read or echo an access token. Send requests with `aurl`, which adds the token itself.
 - Do not write your own OAuth2 flow, token script or `curl` loop around aurl. If aurl can not do what you need, tell the user what is missing.
 - If a profile has `allowed_hosts`, aurl refuses to send the token to other hosts. Do not look for a way around it (another profile, an edited profile, `aurl exec`). Tell the user instead.

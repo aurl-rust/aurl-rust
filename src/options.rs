@@ -2,13 +2,13 @@ use std::fmt::{self, Debug, Formatter};
 
 use crate::output::Type;
 use crate::redact::{ByteCount, redact_argument, redact_url_str};
-use clap::{Parser, ValueEnum};
+use clap::{Args, Parser, ValueEnum};
 use reqwest::Method;
 
 #[derive(Parser)]
 #[command(
     arg_required_else_help = true,
-    after_help = "To create a profile from an authorization server's metadata, run `aurl init --help`."
+    after_help = "To create a profile from an authorization server's metadata, run `aurl init --help`. To sign in, sign out or check a token, run `aurl login --help`, `aurl logout --help` or `aurl status --help`."
 )]
 pub struct Opts {
     /// Profile name (a file in the profiles directory, ~/.config/aurl/profiles/<name>.toml by default)
@@ -154,10 +154,80 @@ pub struct InitOpts {
     pub timeout: u64,
 }
 
+#[derive(Args, Debug)]
+pub struct ProfileArgs {
+    /// Profile name [default: default]
+    #[arg(value_name = "PROFILE")]
+    pub name: Option<String>,
+    /// The same as the PROFILE argument
+    #[arg(short, long, value_name = "PROFILE", conflicts_with = "name")]
+    pub profile: Option<String>,
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "aurl login",
+    about = "Sign in and cache a token for a profile, replacing the cached one"
+)]
+pub struct LoginOpts {
+    #[command(flatten)]
+    pub target: ProfileArgs,
+    /// Override the port of the redirect URL for authorization_code grant (used for both redirect_uri and the local callback server)
+    #[arg(long)]
+    pub callback_port: Option<u16>,
+    /// Timeout in seconds for the token request and each secret command
+    #[arg(long, default_value = "30")]
+    pub timeout: u64,
+    /// Print the result (and any error) as one JSON object on stdout
+    #[arg(long)]
+    pub json: bool,
+    /// Print debug logs (to stderr)
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "aurl logout",
+    about = "Remove the cached tokens of a profile (they are not revoked at the authorization server)"
+)]
+pub struct LogoutOpts {
+    #[command(flatten)]
+    pub target: ProfileArgs,
+    /// Print the result (and any error) as one JSON object on stdout
+    #[arg(long)]
+    pub json: bool,
+    /// Print debug logs (to stderr)
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "aurl status",
+    about = "Show the cached token of a profile. Exit with code 3 when a person must sign in"
+)]
+pub struct StatusOpts {
+    #[command(flatten)]
+    pub target: ProfileArgs,
+    /// Timeout in seconds for fetching the metadata, when it is not cached
+    #[arg(long, default_value = "30")]
+    pub timeout: u64,
+    /// Print the result (and any error) as one JSON object on stdout
+    #[arg(long)]
+    pub json: bool,
+    /// Print debug logs (to stderr)
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
 #[derive(Debug)]
 pub enum Command {
     Request(Opts),
     Init(InitOpts),
+    Login(LoginOpts),
+    Logout(LogoutOpts),
+    Status(StatusOpts),
 }
 
 impl Command {
@@ -165,6 +235,9 @@ impl Command {
         match self {
             Command::Request(opts) => opts.verbose,
             Command::Init(opts) => opts.verbose,
+            Command::Login(opts) => opts.verbose,
+            Command::Logout(opts) => opts.verbose,
+            Command::Status(opts) => opts.verbose,
         }
     }
 
@@ -172,6 +245,9 @@ impl Command {
         match self {
             Command::Request(opts) => opts.json,
             Command::Init(_) => false,
+            Command::Login(opts) => opts.json,
+            Command::Logout(opts) => opts.json,
+            Command::Status(opts) => opts.json,
         }
     }
 }
@@ -184,12 +260,19 @@ pub fn parse_command() -> Command {
 }
 
 fn try_parse_command(args: Vec<String>) -> Result<Command, clap::Error> {
-    if args.get(1).map(String::as_str) == Some("init") {
-        let rest = std::iter::once("aurl init".to_string()).chain(args.into_iter().skip(2));
-        InitOpts::try_parse_from(rest).map(Command::Init)
-    } else {
-        Opts::try_parse_from(args).map(Command::Request)
+    match args.get(1).map(String::as_str) {
+        Some("init") => subcommand(args).map(Command::Init),
+        Some("login") => subcommand(args).map(Command::Login),
+        Some("logout") => subcommand(args).map(Command::Logout),
+        Some("status") => subcommand(args).map(Command::Status),
+        _ => Opts::try_parse_from(args).map(Command::Request),
     }
+}
+
+fn subcommand<T: Parser>(args: Vec<String>) -> Result<T, clap::Error> {
+    let mut rest = args.into_iter().skip(1);
+    let name = format!("aurl {}", rest.next().unwrap_or_default());
+    T::try_parse_from(std::iter::once(name).chain(rest))
 }
 
 #[cfg(test)]

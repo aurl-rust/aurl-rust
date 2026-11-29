@@ -31,6 +31,16 @@
 //! | `--timeout`                | `timeout`                 | メタデータの取得                       |
 //! | `-v, --verbose`            | （`main` でロガーに渡す） | ロガー                                 |
 //!
+//! `aurl login` / `logout` / `status` のオプションは、各 `*Settings::resolve` で変換する。
+//!
+//! | オプション              | 設定            | 使う場所                         |
+//! |-------------------------|-----------------|----------------------------------|
+//! | `<PROFILE>` / `-p`      | `profile`       | プロファイル・トークンキャッシュ |
+//! | `--callback-port`       | `callback_port` | 認可コードフロー（`login`）      |
+//! | `--timeout`             | `timeout`       | トークン取得・メタデータの取得   |
+//! | `--json`                | `format`        | `cli`・`main`（`report`）        |
+//! | `-v, --verbose`         | （`main` でロガーに渡す） | ロガー                 |
+//!
 //! プロファイルから取り込む既定値: `default_user_agent`（→ User-Agent）、
 //! `default_content_type`（→ Content-Type）、`default_auth_header_template`（→ 認証ヘッダー）、
 //! `redirect_policy`・`redirect_allow`・`max_redirects`（→ `redirect`）。
@@ -47,7 +57,9 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGE
 
 use crate::host_pattern::HostPatternError;
 use crate::oauth2::{GrantType, OAuth2Config, RedirectDefaults};
-use crate::options::{FollowRedirects, InitOpts, Opts};
+use crate::options::{
+    FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileArgs, StatusOpts,
+};
 use crate::output::Type as OutputMode;
 use crate::profile::{ProfileError, is_valid_name};
 use crate::redact::{ByteCount, RedactedHeaders, redact_argument, redact_url_str};
@@ -170,11 +182,7 @@ impl Settings {
                 interactive: !opts.non_interactive,
             },
             output: opts.output,
-            format: if opts.json {
-                Format::Json
-            } else {
-                Format::Plain
-            },
+            format: format_of(opts.json),
         })
     }
 }
@@ -236,6 +244,72 @@ impl InitSettings {
             timeout: Duration::from_secs(opts.timeout),
         })
     }
+}
+
+#[derive(Debug)]
+pub struct LoginSettings {
+    pub profile: String,
+    pub callback_port: Option<u16>,
+    pub timeout: Duration,
+    pub format: Format,
+}
+
+#[derive(Debug)]
+pub struct LogoutSettings {
+    pub profile: String,
+    pub format: Format,
+}
+
+#[derive(Debug)]
+pub struct StatusSettings {
+    pub profile: String,
+    pub timeout: Duration,
+    pub format: Format,
+}
+
+impl LoginSettings {
+    pub fn resolve(opts: LoginOpts) -> Result<LoginSettings, SettingsError> {
+        Ok(LoginSettings {
+            profile: profile_name(opts.target)?,
+            callback_port: opts.callback_port,
+            timeout: Duration::from_secs(opts.timeout),
+            format: format_of(opts.json),
+        })
+    }
+}
+
+impl LogoutSettings {
+    pub fn resolve(opts: LogoutOpts) -> Result<LogoutSettings, SettingsError> {
+        Ok(LogoutSettings {
+            profile: profile_name(opts.target)?,
+            format: format_of(opts.json),
+        })
+    }
+}
+
+impl StatusSettings {
+    pub fn resolve(opts: StatusOpts) -> Result<StatusSettings, SettingsError> {
+        Ok(StatusSettings {
+            profile: profile_name(opts.target)?,
+            timeout: Duration::from_secs(opts.timeout),
+            format: format_of(opts.json),
+        })
+    }
+}
+
+fn profile_name(target: ProfileArgs) -> Result<String, SettingsError> {
+    let name = target
+        .name
+        .or(target.profile)
+        .unwrap_or_else(|| "default".to_string());
+    if !is_valid_name(&name) {
+        return Err(SettingsError::Profile(ProfileError::InvalidName(name)));
+    }
+    Ok(name)
+}
+
+fn format_of(json: bool) -> Format {
+    if json { Format::Json } else { Format::Plain }
 }
 
 fn invalid_init(message: &str) -> SettingsError {

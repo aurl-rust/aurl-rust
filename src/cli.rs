@@ -9,14 +9,17 @@ use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, discover, validate};
 use crate::init::{InitError, Stores, read_secret_from_stdin};
 use crate::oauth2::{
-    AccessTokenError, ConfigError, Endpoints, OAuth2Config, TokenCache, needs_discovery,
+    AccessTokenError, CacheError, ConfigError, Endpoints, OAuth2Config, TokenCache, needs_discovery,
 };
-use crate::options::{Command, InitOpts, Opts};
+use crate::options::{Command, InitOpts, LoginOpts, LogoutOpts, Opts, StatusOpts};
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
 use crate::report::{self, Format};
 use crate::request::{Clients, Dispatcher, RequestError, Response, same_origin_redirect_policy};
-use crate::settings::{InitSettings, Settings, SettingsError};
+use crate::session::Session;
+use crate::settings::{
+    InitSettings, LoginSettings, LogoutSettings, Settings, SettingsError, StatusSettings,
+};
 
 #[derive(Debug)]
 pub enum AppError {
@@ -26,6 +29,7 @@ pub enum AppError {
     Init(InitError),
     Discovery(DiscoveryError),
     InvalidOption(SettingsError),
+    TokenCache(CacheError),
     RequestError(RequestError),
 }
 
@@ -38,6 +42,7 @@ impl Display for AppError {
             AppError::Init(e) => write!(f, "{}", e),
             AppError::Discovery(e) => write!(f, "{}", e),
             AppError::InvalidOption(e) => write!(f, "Invalid option: {}", e),
+            AppError::TokenCache(e) => write!(f, "{}", e),
             AppError::RequestError(e) => write!(f, "{}", e),
         }
     }
@@ -47,6 +52,7 @@ impl Display for AppError {
 pub struct Outcome {
     pub body: String,
     pub status: Option<StatusCode>,
+    pub sign_in_needed: bool,
 }
 
 pub mod exit_code {
@@ -59,16 +65,27 @@ pub mod exit_code {
 impl AppError {
     pub fn exit_code(&self) -> i32 {
         match self {
-            AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired)) => {
-                exit_code::AUTH_REQUIRED
-            }
+            AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired(
+                _,
+            ))) => exit_code::AUTH_REQUIRED,
             _ => exit_code::ERROR,
         }
     }
 }
 
 impl Outcome {
+    fn completed(body: String) -> Outcome {
+        Outcome {
+            body,
+            status: None,
+            sign_in_needed: false,
+        }
+    }
+
     pub fn exit_code(&self) -> i32 {
+        if self.sign_in_needed {
+            return exit_code::AUTH_REQUIRED;
+        }
         match self.status {
             Some(status) if status.is_client_error() || status.is_server_error() => {
                 exit_code::HTTP_ERROR
@@ -82,6 +99,9 @@ pub async fn execute(command: Command) -> Result<Outcome, AppError> {
     match command {
         Command::Request(opts) => execute_request(opts).await,
         Command::Init(opts) => execute_init(opts).await,
+        Command::Login(opts) => execute_login(opts).await,
+        Command::Logout(opts) => execute_logout(opts).await,
+        Command::Status(opts) => execute_status(opts).await,
     }
 }
 
@@ -113,7 +133,128 @@ async fn execute_init(opts: InitOpts) -> Result<Outcome, AppError> {
     let body = crate::init::run(&settings, &client, &stores, read_secret_from_stdin)
         .await
         .map_err(AppError::Init)?;
-    Ok(Outcome { body, status: None })
+    Ok(Outcome::completed(body))
+}
+
+async fn execute_login(opts: LoginOpts) -> Result<Outcome, AppError> {
+    debug!("{:?}", opts);
+    let settings = LoginSettings::resolve(opts).map_err(AppError::InvalidOption)?;
+    let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
+    let client = build_client(internal_client_builder())?;
+    let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
+    let loaded = load_profile(
+        &settings.profile,
+        &paths,
+        &client,
+        &auth_servers,
+        settings.timeout,
+    )
+    .await?;
+    let refresh = Refresh {
+        data: &loaded.data,
+        origin: loaded.origin,
+        store: &auth_servers,
+        timeout: settings.timeout,
+    };
+    let (mut token, fingerprint) =
+        refreshing_stale_endpoint(&client, &loaded.config, &refresh, async |config| {
+            let token = config
+                .get_access_token(&client, settings.timeout, settings.callback_port)
+                .await
+                .map_err(RequestError::OAuth)?;
+            Ok((token, config.fingerprint()))
+        })
+        .await
+        .map_err(AppError::RequestError)?;
+    let cache = TokenCache::new(paths.token_dir());
+    {
+        let _lock = cache.lock(&settings.profile).await;
+        cache
+            .save(&settings.profile, &fingerprint, &mut token)
+            .map_err(AppError::TokenCache)?;
+    }
+    let grant = loaded.config.grant.kind();
+    let session = Session::read(&cache, &settings.profile, grant, &fingerprint);
+    Ok(Outcome::completed(render(&session, settings.format)))
+}
+
+async fn execute_logout(opts: LogoutOpts) -> Result<Outcome, AppError> {
+    debug!("{:?}", opts);
+    let settings = LogoutSettings::resolve(opts).map_err(AppError::InvalidOption)?;
+    let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
+    let profiles = ProfileStore::new(paths.profiles_dir());
+    let cache = TokenCache::new(paths.token_dir());
+    let name = settings.profile.as_str();
+    if !profiles.contains(name).map_err(AppError::Profile)? && !cache.contains(name) {
+        return Err(AppError::Profile(profiles.not_found(name)));
+    }
+    let removed = {
+        let _lock = cache.lock(name).await;
+        cache.delete(name).map_err(AppError::TokenCache)?
+    };
+    Ok(Outcome::completed(match settings.format {
+        Format::Plain if removed => format!("Logged out of {}: the cached token is removed", name),
+        Format::Plain => format!("No cached token for {}", name),
+        Format::Json => report::logout(name, removed),
+    }))
+}
+
+async fn execute_status(opts: StatusOpts) -> Result<Outcome, AppError> {
+    debug!("{:?}", opts);
+    let settings = StatusSettings::resolve(opts).map_err(AppError::InvalidOption)?;
+    let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
+    let client = build_client(internal_client_builder())?;
+    let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
+    let loaded = load_profile(
+        &settings.profile,
+        &paths,
+        &client,
+        &auth_servers,
+        settings.timeout,
+    )
+    .await?;
+    let session = Session::read(
+        &TokenCache::new(paths.token_dir()),
+        &settings.profile,
+        loaded.config.grant.kind(),
+        &loaded.config.fingerprint(),
+    );
+    Ok(Outcome {
+        sign_in_needed: session.sign_in_needed(),
+        ..Outcome::completed(render(&session, settings.format))
+    })
+}
+
+fn render(session: &Session, format: Format) -> String {
+    match format {
+        Format::Plain => session.to_string(),
+        Format::Json => report::session(session),
+    }
+}
+
+struct LoadedProfile {
+    data: ProfileData,
+    config: OAuth2Config,
+    origin: EndpointOrigin,
+}
+
+async fn load_profile(
+    name: &str,
+    paths: &ConfigPaths,
+    client: &Client,
+    auth_servers: &AuthServerStore,
+    timeout: Duration,
+) -> Result<LoadedProfile, AppError> {
+    let data = ProfileStore::new(paths.profiles_dir())
+        .require(name)
+        .map_err(AppError::Profile)?;
+    let (endpoints, origin) = endpoints_for(&data, client, auth_servers, timeout).await?;
+    let config = OAuth2Config::from_profile(&data, &endpoints).map_err(AppError::Config)?;
+    Ok(LoadedProfile {
+        data,
+        config,
+        origin,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -184,13 +325,13 @@ struct Refresh<'a> {
     timeout: Duration,
 }
 
-async fn send_refreshing_stale_endpoint(
-    dispatcher: &Dispatcher,
-    settings: &Settings,
+async fn refreshing_stale_endpoint<T>(
+    client: &Client,
     config: &OAuth2Config,
     refresh: &Refresh<'_>,
-) -> Result<Response, RequestError> {
-    let first = dispatcher.send(settings, config).await;
+    attempt: impl AsyncFn(&OAuth2Config) -> Result<T, RequestError>,
+) -> Result<T, RequestError> {
+    let first = attempt(config).await;
     let (Err(RequestError::OAuth(e)), Some(auth_server)) = (
         &first,
         cached_token_endpoint_of(refresh.data, refresh.origin),
@@ -204,24 +345,16 @@ async fn send_refreshing_stale_endpoint(
         "the token endpoint did not answer ({}); fetching the metadata of {} again",
         e, auth_server
     );
-    let endpoints = match discover_and_cache(
-        auth_server,
-        &dispatcher.clients.internal,
-        refresh.store,
-        refresh.timeout,
-    )
-    .await
-    {
-        Ok(endpoints) => endpoints,
-        Err(discovery) => {
-            warn!("can not fetch the metadata again: {}", discovery);
-            return first;
-        }
-    };
+    let endpoints =
+        match discover_and_cache(auth_server, client, refresh.store, refresh.timeout).await {
+            Ok(endpoints) => endpoints,
+            Err(discovery) => {
+                warn!("can not fetch the metadata again: {}", discovery);
+                return first;
+            }
+        };
     match OAuth2Config::from_profile(refresh.data, &endpoints) {
-        Ok(refreshed) if worth_retrying(config, &refreshed) => {
-            dispatcher.send(settings, &refreshed).await
-        }
+        Ok(refreshed) if worth_retrying(config, &refreshed) => attempt(&refreshed).await,
         Ok(_) => {
             warn!("the metadata is updated; run the command again");
             first
@@ -252,14 +385,20 @@ async fn run_request(
     clients: Clients,
 ) -> Result<Outcome, AppError> {
     debug!("{:?}", opts);
-    let data = ProfileStore::new(paths.profiles_dir())
-        .require(&opts.profile)
-        .map_err(AppError::Profile)?;
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let timeout = Duration::from_secs(opts.timeout);
-    let (endpoints, origin) =
-        endpoints_for(&data, &clients.internal, &auth_servers, timeout).await?;
-    let config = OAuth2Config::from_profile(&data, &endpoints).map_err(AppError::Config)?;
+    let LoadedProfile {
+        data,
+        config,
+        origin,
+    } = load_profile(
+        &opts.profile,
+        paths,
+        &clients.internal,
+        &auth_servers,
+        timeout,
+    )
+    .await?;
     let settings = Settings::resolve(opts, &config).map_err(AppError::InvalidOption)?;
     let cache = TokenCache::new(paths.token_dir());
     let dispatcher = Dispatcher { clients, cache };
@@ -271,9 +410,14 @@ async fn run_request(
     };
 
     let started = Instant::now();
-    let sent = send_refreshing_stale_endpoint(&dispatcher, &settings, &config, &refresh)
-        .await
-        .map_err(AppError::RequestError)?;
+    let sent = refreshing_stale_endpoint(
+        &dispatcher.clients.internal,
+        &config,
+        &refresh,
+        async |config| dispatcher.send(&settings, config).await,
+    )
+    .await
+    .map_err(AppError::RequestError)?;
     match sent {
         Response::Dispatched {
             response: res,
@@ -291,17 +435,16 @@ async fn run_request(
                 Format::Json => report::response(status, &headers, &body, started.elapsed(), token),
             };
             Ok(Outcome {
-                body,
                 status: Some(status),
+                ..Outcome::completed(body)
             })
         }
-        Response::SnippetGenerated { snippet, token } => Ok(Outcome {
-            body: match settings.format {
+        Response::SnippetGenerated { snippet, token } => {
+            Ok(Outcome::completed(match settings.format {
                 Format::Plain => snippet,
                 Format::Json => report::snippet(&snippet, token),
-            },
-            status: None,
-        }),
+            }))
+        }
     }
 }
 
@@ -311,15 +454,16 @@ mod test {
 
     fn outcome(status: Option<u16>) -> Outcome {
         Outcome {
-            body: String::new(),
             status: status.map(|s| StatusCode::from_u16(s).unwrap()),
+            ..Outcome::completed(String::new())
         }
     }
 
     #[test]
     fn a_missing_sign_in_has_its_own_exit_code() {
-        let needs_sign_in =
-            AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired));
+        let needs_sign_in = AppError::RequestError(RequestError::OAuth(
+            AccessTokenError::InteractionRequired("dev".to_string()),
+        ));
         assert_eq!(needs_sign_in.exit_code(), exit_code::AUTH_REQUIRED);
         let other = AppError::RequestError(RequestError::InvalidHeader("x".into()));
         assert_eq!(other.exit_code(), exit_code::ERROR);

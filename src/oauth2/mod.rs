@@ -13,7 +13,7 @@ pub use config::Grant;
 pub use config::{
     ConfigError, Endpoints, GrantType, OAuth2Config, RedirectDefaults, needs_discovery,
 };
-pub use token::{AccessToken, TokenCache};
+pub use token::{AccessToken, CacheError, TokenCache, TokenState};
 
 #[derive(Debug)]
 pub enum AccessTokenError {
@@ -21,7 +21,7 @@ pub enum AccessTokenError {
     HttpError(HttpError),
     AuthorizationFailed(String),
     Secret(SecretError),
-    InteractionRequired,
+    InteractionRequired(String),
 }
 
 impl Display for AccessTokenError {
@@ -31,9 +31,10 @@ impl Display for AccessTokenError {
             AccessTokenError::HttpError(e) => write!(f, "{}", crate::error_chain::with_causes(e)),
             AccessTokenError::AuthorizationFailed(s) => write!(f, "Authorization failed: {}", s),
             AccessTokenError::Secret(e) => write!(f, "Can not read the secret: {}", e),
-            AccessTokenError::InteractionRequired => write!(
+            AccessTokenError::InteractionRequired(profile) => write!(
                 f,
-                "Signing in needs a browser, but --non-interactive is set and there is no valid token"
+                "Signing in needs a browser, but --non-interactive is set and there is no valid token. A person must run `aurl login {}`",
+                profile
             ),
         }
     }

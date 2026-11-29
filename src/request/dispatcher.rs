@@ -103,7 +103,9 @@ impl Dispatcher {
             return Ok(renewed);
         }
         if !settings.auth.interactive && oauth2.signs_in_with_browser() {
-            return Err(RequestError::OAuth(AccessTokenError::InteractionRequired));
+            return Err(RequestError::OAuth(AccessTokenError::InteractionRequired(
+                settings.profile.clone(),
+            )));
         }
         let mut issued = oauth2
             .get_access_token(
@@ -529,7 +531,9 @@ mod non_interactive {
         assert!(
             matches!(
                 failure,
-                Err(RequestError::OAuth(AccessTokenError::InteractionRequired))
+                Err(RequestError::OAuth(AccessTokenError::InteractionRequired(
+                    _
+                )))
             ),
             "{:?}",
             failure.err()
@@ -797,7 +801,9 @@ mod refresh {
         assert!(
             matches!(
                 result,
-                Err(RequestError::OAuth(AccessTokenError::InteractionRequired))
+                Err(RequestError::OAuth(AccessTokenError::InteractionRequired(
+                    _
+                )))
             ),
             "{:?}",
             result.err()

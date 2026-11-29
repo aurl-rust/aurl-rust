@@ -61,12 +61,40 @@ Options:
   -h, --help
           Print help
 
-To create a profile from an authorization server's metadata, run `aurl init --help`.
+To create a profile from an authorization server's metadata, run `aurl init --help`. To sign in, sign out or check a token, run `aurl login --help`, `aurl logout --help` or `aurl status --help`.
 ```
 
 - The response body (or the curl command with `--output curl`) is written to stdout. Logs and errors are written to stderr.
 - HTTPS certificates are verified with the OS certificate store (rustls). To trust an additional CA, add it to the OS store (on Linux, `SSL_CERT_FILE` also works).
-- Exit status: `0` success, `1` error (profile, option, authorization, network), `22` HTTP status 400 or above (same as `curl --fail`).
+- Exit status: `0` success, `1` error (profile, option, authorization, network), `3` a person must sign in (with `--non-interactive`, and from `aurl status`), `22` HTTP status 400 or above (same as `curl --fail`). A command line that can not be parsed exits with `2`.
+
+### Sign in, sign out and status
+
+A request signs in by itself when it has no usable token. These commands do it separately, for example so that a person signs in once and an agent or a script only uses the cached token.
+
+```
+$ aurl login dev                                   # a person, once
+$ aurl -p dev --non-interactive https://api.example.com/me   # an agent, as often as it likes
+$ aurl status dev
+profile: dev
+grant: authorization_code
+token: valid (expires in 3512 seconds)
+refresh token: yes
+sign-in needed: no
+$ aurl logout dev
+```
+
+The profile is given as an argument or with `-p`, and is `default` when you give neither.
+
+|command|what it does|
+|-------|------------|
+|`aurl login`|Gets a new token with the grant of the profile, also when the cached one is still valid, and caches it. With `authorization_code` it opens the browser. A failed login keeps the cached token. `--callback-port` and `--timeout` work as for a request|
+|`aurl logout`|Removes the cached access token and refresh token of the profile. It works without a network and with a broken profile. **It does not revoke the tokens** at the authorization server, and does not sign you out in the browser|
+|`aurl status`|Shows the cached token without requesting a token or reading secrets. It fetches the metadata of the authorization server only when it is not cached. Exit status `3` when a person must sign in: `authorization_code` with no valid access token and no refresh token|
+
+`status` does not ask the server. A refresh token that the server no longer accepts still shows `sign-in needed: no`, and the request then exits with status `3`.
+
+With `--json`, `login` and `status` print `{"profile", "grant", "state", "refresh_token", "sign_in_needed"}`, where `state` is `valid`, `expired` or `none`, plus `expires_in` (seconds) when it is `valid`. `logout` prints `{"profile", "removed"}`. No command prints a token.
 
 ### Redirects
 
@@ -204,7 +232,7 @@ When the token response has a `refresh_token`, aurl stores it with the access to
 - Many servers issue a refresh token only when you ask for it, often with the `offline_access` scope: add it to `scopes`.
 - When the server returns a new refresh token, aurl keeps the new one. Otherwise it keeps the one it has.
 - When the server rejects the refresh token (status 400, 401 or 403), aurl removes the cached token and requests a new one with the grant of the profile. With `authorization_code` and `--non-interactive` it exits with status 3 instead.
-- Other failures (a timeout, a connection error, 429, 5xx) are errors, and the refresh token is kept. If a server keeps failing for a dead token, delete the token file.
+- Other failures (a timeout, a connection error, 429, 5xx) are errors, and the refresh token is kept. If a server keeps failing for a dead token, run `aurl logout`.
 - Commands that run at the same time wait for each other while refreshing, so a refresh token is not used twice. For this aurl keeps an empty `<profile>.lock` file next to the token file.
 - The refresh token is in the token file in plain text (readable only by you). It usually lives much longer than the access token.
 

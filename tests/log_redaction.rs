@@ -135,8 +135,13 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Run {
+        let mut all = vec!["-p", "dev", "--timeout", "5"];
+        all.extend_from_slice(args);
+        self.run_raw(&all)
+    }
+
+    fn run_raw(&self, args: &[&str]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_aurl"))
-            .args(["-p", "dev", "--timeout", "5"])
             .args(args)
             .env("AURL_CONFIG_DIR", self.0.join("config"))
             .env("AURL_STATE_DIR", self.0.join("state"))
@@ -480,4 +485,57 @@ fn curl_snippet_still_contains_the_request_as_is() {
     for expected in ["Bearer SECRET-T", "password=SECRET-D", url.as_str()] {
         assert!(run.stdout.contains(expected), "{}", run.stdout);
     }
+}
+
+#[test]
+fn a_redacted_curl_snippet_shows_no_secret() {
+    let server = Server::start(vec![route("/token", 200, TOKEN)]);
+    let home = Home::client_credentials(&format!("{}/token", server.base));
+    let url = api_url(&server.base);
+    let mut args = vec!["--output", "curl", "--redact"];
+    args.extend(REQUEST_SECRETS);
+    args.push(&url);
+
+    let run = home.run(&args);
+
+    run.assert_no_secret(0);
+    assert!(run.stdout.starts_with("curl -X GET"), "{}", run.stdout);
+    assert!(run.stdout.contains("<redacted>"), "{}", run.stdout);
+}
+
+#[test]
+fn exec_hands_the_token_to_the_command_and_nowhere_else() {
+    let server = Server::start(vec![route("/token", 200, TOKEN)]);
+    let home = Home::client_credentials(&format!("{}/token", server.base));
+
+    let run = home.run_raw(&[
+        "exec",
+        "dev",
+        "--timeout",
+        "5",
+        "--",
+        "sh",
+        "-c",
+        r#"printf '%s' "${#AURL_ACCESS_TOKEN}"; exit 7"#,
+    ]);
+
+    assert_eq!(run.code, Some(7), "{}", run.stderr);
+    assert_eq!(run.stdout, "8");
+    assert!(!run.stderr.contains(SECRET), "stderr:\n{}", run.stderr);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn exec_refuses_a_profile_with_allowed_hosts() {
+    let server = Server::start(vec![route("/token", 200, TOKEN)]);
+    let home = Home::new(&format!(
+        "grant_type = \"client_credentials\"\nclient_id = \"abc\"\nclient_secret = \"SECRET-S\"\nscopes = \"read\"\nauth_server_token_endpoint = \"{}/token\"\nallowed_hosts = [\"api.example.com\"]\n",
+        server.base
+    ));
+
+    let run = home.run_raw(&["exec", "dev", "--", "true"]);
+
+    run.assert_no_secret(1);
+    assert!(run.stderr.contains("allowed_hosts"), "{}", run.stderr);
+    assert!(server.requests().is_empty(), "no token is requested");
 }

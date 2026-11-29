@@ -319,6 +319,13 @@ mod test {
     }
 
     #[test]
+    fn the_plugin_version_is_the_crate_version() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
     fn every_command_the_skill_names_exists() {
         for command in [
             "aurl init",

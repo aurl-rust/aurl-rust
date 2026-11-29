@@ -1,5 +1,6 @@
 {
   "name": "aurl",
+  "description": "aurl: an HTTP client for OAuth2-protected APIs, with an agent skill that keeps tokens and secrets out of the agent's reach",
   "owner": { "name": "aurl-rust" },
   "plugins": [
     {

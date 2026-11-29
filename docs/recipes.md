@@ -29,37 +29,6 @@ $ aurl -p dev --non-interactive --json https://api.example.com/me   # the agent
 - `allowed_hosts` keeps the token from going to a URL the agent got wrong or from an injection. It is the reason `aurl exec` is refused for this profile.
 - Exit status `3` means the sign-in expired: the agent tells the person to run `aurl login dev` again.
 
-## Auth0 or Okta: authorization code with PKCE
-
-```
-$ aurl init --preset auth0 --domain example.us.auth0.com --client-id <ID> -p auth0
-$ aurl login auth0
-```
-
-Register `http://localhost:8080/callback` as an allowed callback URL of the application. For Okta use `--preset okta --domain example.okta.com`.
-
-## Keycloak: a service account (`client_credentials`)
-
-For a script, a CI job or a server. No person is involved, so `--non-interactive` never exits with `3`.
-
-```
-$ aurl init --preset keycloak --domain kc.example.com --realm foo \
-    --grant client_credentials --client-id my-service --client-secret-env MY_SERVICE_SECRET -p svc
-$ export MY_SERVICE_SECRET=...        # from your secret store, not typed in a shared shell history
-$ aurl -p svc --non-interactive https://api.example.com/jobs
-```
-
-The profile then holds `client_secret = { env = "MY_SERVICE_SECRET" }`. The variable is read only when aurl requests a token, so it is not needed while the cached token is valid.
-
-## Microsoft Entra ID: `client_credentials`
-
-```
-$ aurl init --preset entra --tenant <tenant id or domain> --grant client_credentials \
-    --client-id <app id> --client-secret-env ENTRA_SECRET --scopes 'api://<api app id>/.default' -p entra
-```
-
-For a signed-in user use `--grant authorization_code` (or `device_code`) and scopes such as `api://<api app id>/<scope> offline_access`.
-
 ## No browser: SSH, containers, headless agents
 
 ```
@@ -69,14 +38,6 @@ Open https://idp.example.com/activate and enter the code WXYZ-9999
 ```
 
 aurl prints the URL and the code on stderr and waits until the person approves on any device. Afterwards `aurl -p remote --non-interactive ...` uses the cached token. The server must publish `device_authorization_endpoint`, or you set `auth_server_device_endpoint`.
-
-## Google
-
-```
-$ aurl init --preset google --client-id <ID>.apps.googleusercontent.com --client-secret-env GOOGLE_CLIENT_SECRET \
-    --scopes 'openid email' -p google
-$ aurl login google
-```
 
 ## A secret from a password manager
 

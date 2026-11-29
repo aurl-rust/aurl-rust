@@ -17,7 +17,7 @@ aurl signs in with the grant of a profile (Authorization Code with PKCE, Device 
 |an agent that knows all this|an agent skill (`SKILL.md`) for Claude Code and Cursor: what to run, what never to read, and what to do for each exit status|
 |a profile without writing TOML|`aurl init` reads the server's metadata, and has presets for Auth0, Entra ID, Okta, Keycloak and Google|
 
-More setups (service accounts, device code, Entra, password managers, an agent workflow) are in [docs/recipes.md](docs/recipes.md).
+More setups (an agent workflow, device code, password managers, servers without metadata, exit statuses in a script) are in [docs/recipes.md](docs/recipes.md).
 
 ## Install
 

@@ -323,6 +323,13 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 |`redirect_allow` | Array of hosts for `allow-list`. Setting it alone selects `allow-list`. | optional | `["cdn.example.com", "*.files.example.com"]`
 |`max_redirects` | Integer. Maximum number of redirects to follow (default 5). | optional | `10`
 |`allowed_hosts` | Array of hosts the access token may be sent to. See [Allowed hosts](#allowed-hosts). Without it, every host is allowed. | optional, but recommended | `["api.example.com"]`
+|`min_aurl_version` | The oldest aurl that may use the profile: three decimal numbers `X.Y.Z` (no pre-release or build part). See [Minimum version](#minimum-version). | optional | `1.2.0`
+
+### Minimum version
+
+Unknown keys are ignored with a warning, so an older aurl would silently skip a key that a newer one understands. Set `min_aurl_version = "1.2.0"` and an older aurl stops instead: `request`, `login`, `status`, `exec` and `profile validate` exit with status `1` before they touch the network or a secret, and say `profile `idp` requires aurl 1.2.0 or later (running 1.1.0)`. `profile show` still prints the profile and says it is unsupported, `profile doctor` fails its `aurl version` check (and runs no other check), and `logout` is not affected. `aurl init` never writes the key and keeps it when you edit a profile with it. A text that is not `X.Y.Z` is an error that names the key.
+
+Only an aurl that knows the key can honor it. Versions up to 1.0.1 ignore it.
 
 ### Token cache
 

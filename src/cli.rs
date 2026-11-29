@@ -9,23 +9,26 @@ use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, discover, validate};
 use crate::doctor::{self, Check, Status};
 use crate::error_chain::HttpError;
+use crate::exec::{self, ExecError};
 use crate::init::{InitError, Stores, read_secret_from_stdin};
 use crate::oauth2::{
     AccessTokenError, CacheError, ConfigError, Endpoints, GrantType, OAuth2Config, TokenCache,
     needs_discovery,
 };
 use crate::options::{
-    Command, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileOpts, SkillOpts, StatusOpts,
+    Command, ExecOpts, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileOpts, SkillOpts, StatusOpts,
 };
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
 use crate::profile_view;
 use crate::report::{self, Format};
-use crate::request::{Clients, Dispatcher, RequestError, Response, same_origin_redirect_policy};
+use crate::request::{
+    Clients, Dispatcher, RequestError, Response, TokenAccess, same_origin_redirect_policy,
+};
 use crate::session::Session;
 use crate::settings::{
-    InitSettings, LoginSettings, LogoutSettings, ProfileSettings, ProfileTask, Settings,
-    SettingsError, SkillSettings, SkillTask, StatusSettings,
+    ExecSettings, InitSettings, LoginSettings, LogoutSettings, ProfileSettings, ProfileTask,
+    Settings, SettingsError, SkillSettings, SkillTask, StatusSettings,
 };
 use crate::skill::{self, Roots, SkillError};
 use crate::version;
@@ -37,6 +40,7 @@ pub enum AppError {
     Profile(ProfileError),
     Init(InitError),
     Skill(SkillError),
+    Exec(ExecError),
     Discovery(DiscoveryError),
     InvalidOption(SettingsError),
     TokenCache(CacheError),
@@ -51,6 +55,7 @@ impl Display for AppError {
             AppError::Profile(e) => write!(f, "{}", e),
             AppError::Init(e) => write!(f, "{}", e),
             AppError::Skill(e) => write!(f, "{}", e),
+            AppError::Exec(e) => write!(f, "{}", e),
             AppError::Discovery(e) => write!(f, "{}", e),
             AppError::InvalidOption(e) => write!(f, "Invalid option: {}", e),
             AppError::TokenCache(e) => write!(f, "{}", e),
@@ -65,6 +70,7 @@ pub struct Outcome {
     pub status: Option<StatusCode>,
     pub sign_in_needed: bool,
     pub unhealthy: bool,
+    pub command_exit: Option<i32>,
 }
 
 pub mod exit_code {
@@ -92,10 +98,14 @@ impl Outcome {
             status: None,
             sign_in_needed: false,
             unhealthy: false,
+            command_exit: None,
         }
     }
 
     pub fn exit_code(&self) -> i32 {
+        if let Some(code) = self.command_exit {
+            return code;
+        }
         if self.unhealthy {
             return exit_code::ERROR;
         }
@@ -120,6 +130,7 @@ pub async fn execute(command: Command) -> Result<Outcome, AppError> {
         Command::Status(opts) => execute_status(opts).await,
         Command::Profile(opts) => execute_profile(opts).await,
         Command::Skill(opts) => execute_skill(opts),
+        Command::Exec(opts) => execute_exec(opts).await,
     }
 }
 
@@ -240,6 +251,69 @@ async fn execute_status(opts: StatusOpts) -> Result<Outcome, AppError> {
     Ok(Outcome {
         sign_in_needed: session.sign_in_needed(),
         ..Outcome::completed(render(&session, settings.format))
+    })
+}
+
+async fn execute_exec(opts: ExecOpts) -> Result<Outcome, AppError> {
+    debug!("{:?}", opts);
+    let settings = ExecSettings::resolve(opts).map_err(AppError::InvalidOption)?;
+    let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
+    let clients = Clients {
+        internal: build_client(internal_client_builder())?,
+        api: build_client(api_client_builder())?,
+    };
+    let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
+    let loaded = load_profile(
+        &settings.profile,
+        &paths,
+        &clients.internal,
+        &auth_servers,
+        settings.timeout,
+    )
+    .await?;
+    if loaded.data.allowed_hosts.is_some() {
+        return Err(AppError::Exec(ExecError::RestrictedProfile(
+            settings.profile.clone(),
+        )));
+    }
+    let dispatcher = Dispatcher {
+        clients,
+        cache: TokenCache::new(paths.token_dir()),
+    };
+    let access = TokenAccess {
+        profile: &settings.profile,
+        timeout: settings.timeout,
+        interactive: settings.interactive,
+        callback_port: settings.callback_port,
+    };
+    let refresh = Refresh {
+        data: &loaded.data,
+        origin: loaded.origin,
+        store: &auth_servers,
+        timeout: settings.timeout,
+    };
+    let (token, _) = refreshing_stale_endpoint(
+        &dispatcher.clients.internal,
+        &loaded.config,
+        &refresh,
+        async |config| dispatcher.access_token(&access, config).await,
+    )
+    .await
+    .map_err(AppError::RequestError)?;
+    let status = tokio::process::Command::new(&settings.program)
+        .args(&settings.args)
+        .env(&settings.env_name, token.access_token)
+        .status()
+        .await
+        .map_err(|e| {
+            AppError::Exec(ExecError::Spawn {
+                program: settings.program.clone(),
+                message: e.to_string(),
+            })
+        })?;
+    Ok(Outcome {
+        command_exit: Some(exec::exit_code(status)),
+        ..Outcome::completed(String::new())
     })
 }
 

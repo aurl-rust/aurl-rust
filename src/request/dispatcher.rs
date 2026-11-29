@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use log::{debug, info, warn};
 use reqwest::{Client, StatusCode};
 
@@ -15,12 +17,42 @@ pub struct Clients {
     pub api: Client,
 }
 
+pub struct TokenAccess<'a> {
+    pub profile: &'a str,
+    pub timeout: Duration,
+    pub interactive: bool,
+    pub callback_port: Option<u16>,
+}
+
+impl Settings {
+    fn token_access(&self) -> TokenAccess<'_> {
+        TokenAccess {
+            profile: &self.profile,
+            timeout: self.request.timeout,
+            interactive: self.auth.interactive,
+            callback_port: self.auth.callback_port,
+        }
+    }
+}
+
 pub struct Dispatcher {
     pub clients: Clients,
     pub cache: TokenCache,
 }
 
 impl Dispatcher {
+    pub async fn access_token(
+        &self,
+        access: &TokenAccess<'_>,
+        oauth2: &OAuth2Config,
+    ) -> Result<(AccessToken, TokenSource), RequestError> {
+        let fingerprint = oauth2.fingerprint();
+        match self.cache.load(access.profile, &fingerprint) {
+            Some(token) => Ok((token, TokenSource::Cache)),
+            None => self.renew(access, oauth2, &fingerprint).await,
+        }
+    }
+
     pub async fn send(
         &self,
         settings: &Settings,
@@ -42,7 +74,10 @@ impl Dispatcher {
         loop {
             let (token, source) = match self.cache.load(&settings.profile, &fingerprint) {
                 Some(token) => (token, TokenSource::Cache),
-                None => self.renew(settings, oauth2, &fingerprint).await?,
+                None => {
+                    self.renew(&settings.token_access(), oauth2, &fingerprint)
+                        .await?
+                }
             };
             debug!("Get Token: {}", token);
             let sent_token = token.access_token.clone();
@@ -60,7 +95,11 @@ impl Dispatcher {
             match &settings.output {
                 Type::Curl => {
                     return Ok(Response::SnippetGenerated {
-                        snippet: Curl::output(&req.build()?),
+                        snippet: if settings.redact {
+                            Curl::output_redacted(&req.build()?)
+                        } else {
+                            Curl::output(&req.build()?)
+                        },
                         token: source,
                     });
                 }
@@ -90,42 +129,38 @@ impl Dispatcher {
 
     async fn renew(
         &self,
-        settings: &Settings,
+        access: &TokenAccess<'_>,
         oauth2: &OAuth2Config,
         fingerprint: &str,
     ) -> Result<(AccessToken, TokenSource), RequestError> {
         if self
             .cache
-            .refresh_token(&settings.profile, fingerprint)
+            .refresh_token(access.profile, fingerprint)
             .is_some()
-            && let Some(renewed) = self.refresh(settings, oauth2, fingerprint).await?
+            && let Some(renewed) = self.refresh(access, oauth2, fingerprint).await?
         {
             return Ok(renewed);
         }
-        if !settings.auth.interactive && oauth2.needs_person() {
+        if !access.interactive && oauth2.needs_person() {
             return Err(RequestError::OAuth(AccessTokenError::InteractionRequired(
-                settings.profile.clone(),
+                access.profile.to_string(),
             )));
         }
         let mut issued = oauth2
-            .get_access_token(
-                &self.clients.internal,
-                settings.request.timeout,
-                settings.auth.callback_port,
-            )
+            .get_access_token(&self.clients.internal, access.timeout, access.callback_port)
             .await
             .map_err(RequestError::OAuth)?;
-        self.store(&settings.profile, fingerprint, &mut issued);
+        self.store(access.profile, fingerprint, &mut issued);
         Ok((issued, TokenSource::Issued))
     }
 
     async fn refresh(
         &self,
-        settings: &Settings,
+        access: &TokenAccess<'_>,
         oauth2: &OAuth2Config,
         fingerprint: &str,
     ) -> Result<Option<(AccessToken, TokenSource)>, RequestError> {
-        let profile = &settings.profile;
+        let profile = access.profile;
         let _lock = self.cache.lock(profile).await;
         if let Some(token) = self.cache.load(profile, fingerprint) {
             return Ok(Some((token, TokenSource::Cache)));
@@ -134,11 +169,7 @@ impl Dispatcher {
             return Ok(None);
         };
         let refreshed = oauth2
-            .refresh_access_token(
-                &self.clients.internal,
-                settings.request.timeout,
-                &refresh_token,
-            )
+            .refresh_access_token(&self.clients.internal, access.timeout, &refresh_token)
             .await;
         match refreshed {
             Ok(mut token) => {

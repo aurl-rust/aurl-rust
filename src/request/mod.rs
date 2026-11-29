@@ -7,7 +7,7 @@ mod redirect;
 mod response;
 
 pub use allowed_hosts::AllowedHosts;
-pub use dispatcher::{Clients, Dispatcher};
+pub use dispatcher::{Clients, Dispatcher, TokenAccess};
 pub use error::RequestError;
 pub use modifier::AuthHeaderTemplate;
 pub use redirect::{

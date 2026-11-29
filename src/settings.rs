@@ -10,6 +10,7 @@
 //! | `--callback-port`         | `auth.callback_port`         | 認可コードフロー                 |
 //! | `--output`                | `output`                     | `Dispatcher`（送信 or curl 出力） |
 //! | `--non-interactive`       | `auth.interactive`（反転）   | `Dispatcher`（ブラウザ認可を止める） |
+//! | `--redact`                | `redact`                     | `Dispatcher`（`--output curl` の秘匿値を伏せる） |
 //! | `--json`                  | `format`                     | `cli`・`main`（`report`）        |
 //! | `--follow-redirects`      | `redirect`（範囲）           | `follow`                         |
 //! | `--redirect-allow`        | `redirect`（範囲）           | `follow`                         |
@@ -51,6 +52,16 @@
 //! | `--json`                | `format`        | `cli`・`main`（`report`）        |
 //! | `-v, --verbose`         | （`main` でロガーに渡す） | ロガー                 |
 //!
+//! `aurl exec` のオプションは [`ExecSettings::resolve`] で変換する。
+//!
+//! | オプション                 | 設定                      | 使う場所                               |
+//! |----------------------------|---------------------------|----------------------------------------|
+//! | `<PROFILE>` / `-p`         | `profile`                 | プロファイル・トークンキャッシュ       |
+//! | `--env`                    | `env_name`                | 子プロセスの環境変数名                 |
+//! | `--non-interactive`        | `interactive`（反転）     | `Dispatcher`（ブラウザ認可を止める）   |
+//! | `--callback-port` / `--timeout` | `callback_port` / `timeout` | トークン取得                  |
+//! | `-- <COMMAND>...`          | `program` / `args`        | `cli::execute_exec`                    |
+//!
 //! `aurl skill` のオプションは [`SkillSettings::resolve`] で変換する。
 //!
 //! | オプション                 | 設定                      | 使う場所                               |
@@ -74,10 +85,11 @@ use clap::ValueEnum;
 use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 
+use crate::exec::is_valid_env_name;
 use crate::host_pattern::HostPatternError;
 use crate::oauth2::{GrantType, OAuth2Config, RedirectDefaults};
 use crate::options::{
-    FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, PresetService, ProfileAction,
+    ExecOpts, FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, PresetService, ProfileAction,
     ProfileArgs, ProfileOpts, SkillAction, SkillAgent, SkillOpts, SkillScope, SkillTargetArgs,
     StatusOpts,
 };
@@ -98,6 +110,7 @@ pub struct Settings {
     pub request: RequestSpec,
     pub auth: AuthSettings,
     pub output: OutputMode,
+    pub redact: bool,
     pub format: Format,
     pub redirect: RedirectPolicy,
     pub allowed_hosts: Option<AllowedHosts>,
@@ -147,6 +160,7 @@ pub enum SettingsError {
     Profile(ProfileError),
     Init(String),
     Skill(String),
+    Exec(String),
 }
 
 impl Display for SettingsError {
@@ -161,6 +175,7 @@ impl Display for SettingsError {
             SettingsError::Profile(e) => write!(f, "{}", e),
             SettingsError::Init(s) => write!(f, "{}", s),
             SettingsError::Skill(s) => write!(f, "{}", s),
+            SettingsError::Exec(s) => write!(f, "{}", s),
         }
     }
 }
@@ -207,6 +222,7 @@ impl Settings {
                 interactive: !opts.non_interactive,
             },
             output: opts.output,
+            redact: opts.redact,
             format: format_of(opts.json),
         })
     }
@@ -302,6 +318,17 @@ pub struct LoginSettings {
 }
 
 #[derive(Debug)]
+pub struct ExecSettings {
+    pub profile: String,
+    pub env_name: String,
+    pub interactive: bool,
+    pub callback_port: Option<u16>,
+    pub timeout: Duration,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug)]
 pub struct LogoutSettings {
     pub profile: String,
     pub format: Format,
@@ -321,6 +348,31 @@ impl LoginSettings {
             callback_port: opts.callback_port,
             timeout: Duration::from_secs(opts.timeout),
             format: format_of(opts.json),
+        })
+    }
+}
+
+impl ExecSettings {
+    pub fn resolve(opts: ExecOpts) -> Result<ExecSettings, SettingsError> {
+        if !is_valid_env_name(&opts.env) {
+            return Err(SettingsError::Exec(format!(
+                "--env must be a variable name (letters, digits and `_`, not starting with a digit): {}",
+                opts.env
+            )));
+        }
+        let mut command = opts.command.into_iter();
+        let program = command
+            .next()
+            .filter(|program| !program.is_empty())
+            .ok_or_else(|| SettingsError::Exec("pass the command after `--`".to_string()))?;
+        Ok(ExecSettings {
+            profile: profile_name(opts.target)?,
+            env_name: opts.env,
+            interactive: !opts.non_interactive,
+            callback_port: opts.callback_port,
+            timeout: Duration::from_secs(opts.timeout),
+            program,
+            args: command.collect(),
         })
     }
 }
@@ -1006,6 +1058,29 @@ mod test {
         let mut argv = vec!["aurl skill"];
         argv.extend_from_slice(args);
         SkillSettings::resolve(SkillOpts::try_parse_from(argv).unwrap())
+    }
+
+    fn exec(args: &[&str]) -> Result<ExecSettings, SettingsError> {
+        let mut argv = vec!["aurl exec"];
+        argv.extend_from_slice(args);
+        ExecSettings::resolve(ExecOpts::try_parse_from(argv).unwrap())
+    }
+
+    #[test]
+    fn exec_takes_the_profile_before_the_command_and_names_the_variable() {
+        let s = exec(&["dev", "--non-interactive", "--", "curl", "-s", "https://x"]).unwrap();
+        assert_eq!(s.profile, "dev");
+        assert_eq!(s.env_name, "AURL_ACCESS_TOKEN");
+        assert!(!s.interactive);
+        assert_eq!(s.program, "curl");
+        assert_eq!(s.args, vec!["-s".to_string(), "https://x".to_string()]);
+        let s = exec(&["--env", "MY_TOKEN", "--", "env"]).unwrap();
+        assert_eq!(
+            (s.profile.as_str(), s.env_name.as_str()),
+            ("default", "MY_TOKEN")
+        );
+        assert!(exec(&["--env", "1BAD", "--", "env"]).is_err());
+        assert!(ExecOpts::try_parse_from(["aurl exec", "dev"]).is_err());
     }
 
     #[test]

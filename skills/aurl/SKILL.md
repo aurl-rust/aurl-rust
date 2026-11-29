@@ -24,7 +24,8 @@ aurl -p <profile> --non-interactive --json -X POST -H 'Content-Type: application
 - Always pass `--non-interactive`. Without it, aurl may open a browser and wait for a person.
 - With `--json`, stdout is one JSON object: `{"status", "headers", "body", "duration_ms", "token"}`. `token` is `cache` or `issued`. On failure it is `{"error": {"code", "message", "next"}}`. Read `error.message`, and `error.next` when it is present, for what to do.
 - Without `--json`, stdout is the response body. Logs and errors go to stderr.
-- To get a curl command instead of sending the request, add `--output curl`. The command contains the token: show it to the user only if they asked, and never write it to a file.
+- To get a curl command instead of sending the request, add `--output curl --redact`. `--redact` hides the token, credential-like headers, query values and the body, so the command can be shown. Without `--redact` the command contains the token: show it to the user only if they asked, and never write it to a file.
+- Do not use `aurl exec`, which puts the token in the environment of a command. Send the request with aurl itself.
 
 Exit status: `0` success, `1` error, `3` a person must sign in, `22` the server answered HTTP 400 or above, `2` the command line could not be parsed.
 

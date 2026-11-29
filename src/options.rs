@@ -43,6 +43,9 @@ pub struct Opts {
     /// Never open a browser or wait for a sign-in. Exit with code 3 when a token needs one
     #[arg(long)]
     pub non_interactive: bool,
+    /// With --output curl: hide the token, credential-like headers, query values and the body in the command
+    #[arg(long)]
+    pub redact: bool,
     /// Print the result (and any error) as one JSON object on stdout
     #[arg(long)]
     pub json: bool,
@@ -90,6 +93,7 @@ impl Debug for Opts {
             data,
             callback_port,
             non_interactive,
+            redact,
             json,
             follow_redirects,
             redirect_allow,
@@ -111,6 +115,7 @@ impl Debug for Opts {
             .field("data", &data.as_ref().map(|d| ByteCount(d.len())))
             .field("callback_port", callback_port)
             .field("non_interactive", non_interactive)
+            .field("redact", redact)
             .field("json", json)
             .field("follow_redirects", follow_redirects)
             .field("redirect_allow", redirect_allow)
@@ -218,6 +223,35 @@ pub struct LoginOpts {
     /// Print debug logs (to stderr)
     #[arg(short, long)]
     pub verbose: bool,
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "aurl exec",
+    about = "Run a command with the access token of a profile in an environment variable",
+    override_usage = "aurl exec [OPTIONS] [PROFILE] -- <COMMAND> [ARGS]..."
+)]
+pub struct ExecOpts {
+    #[command(flatten)]
+    pub target: ProfileArgs,
+    /// Name of the environment variable that holds the token
+    #[arg(long, value_name = "NAME", default_value = crate::exec::DEFAULT_ENV)]
+    pub env: String,
+    /// Never open a browser or wait for a sign-in. Exit with code 3 when a token needs one
+    #[arg(long)]
+    pub non_interactive: bool,
+    /// Override the port of the redirect URL for authorization_code grant
+    #[arg(long)]
+    pub callback_port: Option<u16>,
+    /// Timeout in seconds for the token request and each secret command (not for the command)
+    #[arg(long, default_value = "30")]
+    pub timeout: u64,
+    /// Print debug logs (to stderr)
+    #[arg(short, long)]
+    pub verbose: bool,
+    /// The command and its arguments
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
 }
 
 #[derive(Parser, Debug)]
@@ -367,6 +401,7 @@ pub enum Command {
     Login(LoginOpts),
     Logout(LogoutOpts),
     Status(StatusOpts),
+    Exec(ExecOpts),
     Profile(ProfileOpts),
     Skill(SkillOpts),
 }
@@ -379,6 +414,7 @@ impl Command {
             Command::Login(opts) => opts.verbose,
             Command::Logout(opts) => opts.verbose,
             Command::Status(opts) => opts.verbose,
+            Command::Exec(opts) => opts.verbose,
             Command::Profile(opts) => opts.verbose,
             Command::Skill(opts) => opts.verbose,
         }
@@ -391,6 +427,7 @@ impl Command {
             Command::Login(opts) => opts.json,
             Command::Logout(opts) => opts.json,
             Command::Status(opts) => opts.json,
+            Command::Exec(_) => false,
             Command::Profile(opts) => opts.json,
             Command::Skill(opts) => opts.json,
         }
@@ -410,6 +447,7 @@ fn try_parse_command(args: Vec<String>) -> Result<Command, clap::Error> {
         Some("login") => subcommand(args).map(Command::Login),
         Some("logout") => subcommand(args).map(Command::Logout),
         Some("status") => subcommand(args).map(Command::Status),
+        Some("exec") => subcommand(args).map(Command::Exec),
         Some("profile") => subcommand(args).map(Command::Profile),
         Some("skill") => subcommand(args).map(Command::Skill),
         _ => Opts::try_parse_from(args).map(Command::Request),

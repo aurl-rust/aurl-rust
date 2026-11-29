@@ -81,6 +81,8 @@ Options:
           Override the port of the redirect URL for authorization_code grant (used for both redirect_uri and the local callback server)
       --non-interactive
           Never open a browser or wait for a sign-in. Exit with code 3 when a token needs one
+      --redact
+          With --output curl: hide the token, credential-like headers, query values and the body in the command
       --json
           Print the result (and any error) as one JSON object on stdout
       --follow-redirects <POLICY>
@@ -126,6 +128,17 @@ The profile is given as an argument or with `-p`, and is `default` when you give
 `status` does not ask the server. A refresh token that the server no longer accepts still shows `sign-in needed: no`, and the request then exits with status `3`.
 
 With `--json`, `login` and `status` print `{"profile", "grant", "state", "refresh_token", "sign_in_needed"}`, where `state` is `valid`, `expired` or `none`, plus `expires_in` (seconds) when it is `valid`. `logout` prints `{"profile", "removed"}`. No command prints a token.
+
+### Run a command with the token: `aurl exec`
+
+```
+$ aurl exec dev -- sh -c 'curl -s -H "Authorization: Bearer $AURL_ACCESS_TOKEN" https://api.example.com/me'
+$ aurl exec dev --env GITHUB_TOKEN -- gh api /user
+```
+
+`aurl exec` gets a token like a request does (cached, refreshed, or issued), starts the command with it in `AURL_ACCESS_TOKEN` (or `--env NAME`), and exits with the status of the command. It prints nothing itself. Use it for a tool that reads a token from the environment. With `--non-interactive` it exits with status `3` when a person must sign in, as a request does.
+
+aurl can not limit where a command it starts sends the token, so **`aurl exec` refuses a profile that sets `allowed_hosts`**. Send the request with aurl itself in that case. The token is in the environment of the command (and of the processes it starts) while it runs.
 
 ### Redirects
 

@@ -2,6 +2,8 @@ use std::str::FromStr;
 
 use reqwest::Request;
 
+use crate::redact::{is_sensitive_header, redact_url};
+
 #[derive(Debug, Clone)]
 pub enum Type {
     Curl,
@@ -23,25 +25,51 @@ pub trait Output {
     fn output(req: &Request) -> String;
 }
 
+const REDACTED: &str = "<redacted>";
+
 pub struct Curl {}
 
 impl Output for Curl {
     fn output(req: &Request) -> String {
+        Curl::render(req, false)
+    }
+}
+
+impl Curl {
+    pub fn output_redacted(req: &Request) -> String {
+        Curl::render(req, true)
+    }
+
+    fn render(req: &Request, redact: bool) -> String {
         let mut parts = vec![
             "curl".to_string(),
             "-X".to_string(),
             req.method().to_string(),
         ];
         for (name, value) in req.headers() {
-            let value = String::from_utf8_lossy(value.as_bytes());
+            let value = if redact && is_sensitive_header(name) {
+                REDACTED.into()
+            } else {
+                String::from_utf8_lossy(value.as_bytes())
+            };
             parts.push("-H".to_string());
             parts.push(shell_quote(&format!("{}: {}", name, value)));
         }
         if let Some(body) = req.body().and_then(|b| b.as_bytes()) {
             parts.push("--data-raw".to_string());
-            parts.push(shell_quote(&String::from_utf8_lossy(body)));
+            let body = if redact {
+                REDACTED.into()
+            } else {
+                String::from_utf8_lossy(body)
+            };
+            parts.push(shell_quote(&body));
         }
-        parts.push(shell_quote(req.url().as_str()));
+        let url = if redact {
+            redact_url(req.url())
+        } else {
+            req.url().to_string()
+        };
+        parts.push(shell_quote(&url));
         parts.join(" ")
     }
 }
@@ -101,6 +129,32 @@ mod test {
             Curl::output(&req),
             r#"curl -X POST --data-raw '{"name":"it'\''s"}' 'https://example.com/test'"#
         );
+    }
+
+    #[test]
+    fn a_redacted_command_hides_credentials_query_values_and_the_body() {
+        let req = Client::new()
+            .post("https://example.com/test?access_token=SECRET-Q&page=2")
+            .header("authorization", "Bearer SECRET-T")
+            .header("x-api-key", "SECRET-K")
+            .header("content-type", "application/json")
+            .body("password=SECRET-D")
+            .build()
+            .unwrap();
+        let text = Curl::output_redacted(&req);
+        assert!(!text.contains("SECRET-"), "{}", text);
+        assert!(
+            text.contains("-H 'content-type: application/json'"),
+            "{}",
+            text
+        );
+        assert!(text.contains("-H 'authorization: <redacted>'"), "{}", text);
+        assert!(
+            text.contains("?access_token=<redacted>&page=<redacted>"),
+            "{}",
+            text
+        );
+        assert!(Curl::output(&req).contains("SECRET-T"));
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod digest;
 mod discovery;
 mod doctor;
 mod error_chain;
+mod exec;
 mod fsutil;
 mod host_pattern;
 mod init;
@@ -45,7 +46,9 @@ async fn main() {
     let json = command.json();
     match cli::execute(command).await {
         Ok(outcome) => {
-            if let Err(e) = print_line(&outcome.body) {
+            if !outcome.body.is_empty()
+                && let Err(e) = print_line(&outcome.body)
+            {
                 error!("can not write output: {}", e);
                 exit(cli::exit_code::ERROR);
             }

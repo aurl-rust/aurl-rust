@@ -1,4 +1,5 @@
 mod config;
+mod device;
 mod grant;
 mod pkce;
 mod token;

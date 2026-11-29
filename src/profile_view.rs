@@ -41,6 +41,7 @@ fn entries(data: &ProfileData) -> Vec<(ProfileKey, Value, String)> {
                 ProfileKey::Scopes => string(&data.scopes),
                 ProfileKey::Redirect => string(&data.redirect),
                 ProfileKey::AuthServerAuthEndpoint => string(&data.auth_server_auth_endpoint),
+                ProfileKey::AuthServerDeviceEndpoint => string(&data.auth_server_device_endpoint),
                 ProfileKey::AuthServerTokenEndpoint => string(&data.auth_server_token_endpoint),
                 ProfileKey::DefaultContentType => string(&data.default_content_type),
                 ProfileKey::DefaultUserAgent => string(&data.default_user_agent),

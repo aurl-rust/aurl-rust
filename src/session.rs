@@ -22,7 +22,7 @@ impl Session {
     }
 
     pub fn sign_in_needed(&self) -> bool {
-        self.grant == GrantType::AuthorizationCode
+        self.grant.needs_person()
             && !matches!(self.state, TokenState::Valid { .. })
             && !self.refresh_token
     }
@@ -67,8 +67,7 @@ mod test {
                         state,
                         refresh_token,
                     };
-                    let expected =
-                        grant == GrantType::AuthorizationCode && state != valid && !refresh_token;
+                    let expected = grant.needs_person() && state != valid && !refresh_token;
                     assert_eq!(session.sign_in_needed(), expected, "{:?}", session);
                 }
             }

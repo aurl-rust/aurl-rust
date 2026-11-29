@@ -71,6 +71,7 @@ mod test {
         AuthServerMetadata {
             issuer: issuer.to_string(),
             authorization_endpoint: None,
+            device_authorization_endpoint: None,
             token_endpoint: Some(format!("{}/token", issuer)),
             registration_endpoint: None,
             grant_types_supported: None,

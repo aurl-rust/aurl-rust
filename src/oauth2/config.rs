@@ -58,6 +58,9 @@ pub enum Grant {
         auth_endpoint: String,
         redirect: String,
     },
+    DeviceCode {
+        device_endpoint: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,13 +68,15 @@ pub enum GrantType {
     AuthorizationCode,
     ClientCredentials,
     Password,
+    DeviceCode,
 }
 
 impl GrantType {
-    pub const ALL: [GrantType; 3] = [
+    pub const ALL: [GrantType; 4] = [
         GrantType::AuthorizationCode,
         GrantType::ClientCredentials,
         GrantType::Password,
+        GrantType::DeviceCode,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,7 +84,19 @@ impl GrantType {
             GrantType::AuthorizationCode => "authorization_code",
             GrantType::ClientCredentials => "client_credentials",
             GrantType::Password => "password",
+            GrantType::DeviceCode => "device_code",
         }
+    }
+
+    pub fn metadata_name(self) -> &'static str {
+        match self {
+            GrantType::DeviceCode => "urn:ietf:params:oauth:grant-type:device_code",
+            other => other.as_str(),
+        }
+    }
+
+    pub fn needs_person(self) -> bool {
+        matches!(self, GrantType::AuthorizationCode | GrantType::DeviceCode)
     }
 
     pub fn parse(value: &str) -> Option<GrantType> {
@@ -87,6 +104,7 @@ impl GrantType {
             "authorization_code" | "auth" => Some(GrantType::AuthorizationCode),
             "client_credentials" | "client" => Some(GrantType::ClientCredentials),
             "password" => Some(GrantType::Password),
+            "device_code" | "device" => Some(GrantType::DeviceCode),
             _ => None,
         }
     }
@@ -96,14 +114,20 @@ impl GrantType {
 pub struct Endpoints {
     pub token: Option<String>,
     pub authorization: Option<String>,
+    pub device: Option<String>,
 }
 
 pub fn needs_discovery(data: &ProfileData) -> bool {
     let needs_authorization_endpoint = data.grant_type.as_deref().and_then(GrantType::parse)
         == Some(GrantType::AuthorizationCode)
         && data.auth_server_auth_endpoint.is_none();
+    let needs_device_endpoint = data.grant_type.as_deref().and_then(GrantType::parse)
+        == Some(GrantType::DeviceCode)
+        && data.auth_server_device_endpoint.is_none();
     data.auth_server.is_some()
-        && (data.auth_server_token_endpoint.is_none() || needs_authorization_endpoint)
+        && (data.auth_server_token_endpoint.is_none()
+            || needs_authorization_endpoint
+            || needs_device_endpoint)
 }
 
 impl Grant {
@@ -112,6 +136,7 @@ impl Grant {
             Grant::Password { .. } => GrantType::Password,
             Grant::ClientCredentials => GrantType::ClientCredentials,
             Grant::AuthorizationCode { .. } => GrantType::AuthorizationCode,
+            Grant::DeviceCode { .. } => GrantType::DeviceCode,
         }
     }
 }
@@ -131,8 +156,8 @@ impl OAuth2Config {
         ])
     }
 
-    pub fn signs_in_with_browser(&self) -> bool {
-        matches!(self.grant, Grant::AuthorizationCode { .. })
+    pub fn needs_person(&self) -> bool {
+        self.grant.kind().needs_person()
     }
 
     pub fn from_profile(
@@ -166,6 +191,18 @@ impl OAuth2Config {
                     .or_else(|| discovered.authorization.clone())
                     .ok_or_else(|| missing_endpoint("auth_server_auth_endpoint"))?,
                 redirect: required(&data.redirect, "redirect")?,
+            },
+            Some(GrantType::DeviceCode) => Grant::DeviceCode {
+                device_endpoint: {
+                    let endpoint = data
+                        .auth_server_device_endpoint
+                        .clone()
+                        .or_else(|| discovered.device.clone())
+                        .ok_or_else(|| missing_endpoint("auth_server_device_endpoint"))?;
+                    check_url(&endpoint, "the device authorization endpoint")
+                        .map_err(ConfigError::InvalidEndpoint)?;
+                    endpoint
+                },
             },
             None => return Err(ConfigError::InvalidGrantType(grant_type)),
         };
@@ -272,8 +309,8 @@ mod test {
         )
         .unwrap();
         let machine = load(&with("grant_type = \"client\""), &none()).unwrap();
-        assert!(browser.signs_in_with_browser());
-        assert!(!machine.signs_in_with_browser());
+        assert!(browser.needs_person());
+        assert!(!machine.needs_person());
     }
 
     #[test]
@@ -300,6 +337,7 @@ mod test {
         let discovered = Endpoints {
             token: Some("https://idp/token".to_string()),
             authorization: Some("https://idp/authorize".to_string()),
+            device: None,
         };
         let toml = "grant_type = \"auth\"\nclient_id = \"cid\"\nscopes = \"read\"\nredirect = \"http://localhost/cb\"";
         let c = load(toml, &discovered).unwrap();
@@ -470,6 +508,7 @@ mod test {
             &Endpoints {
                 token: Some("https://idp/token".to_string()),
                 authorization: None,
+                device: None,
             },
         )
         .unwrap();
@@ -547,6 +586,7 @@ mod test {
         let discovered = Endpoints {
             token: Some("http://idp.example.com/token".to_string()),
             authorization: None,
+            device: None,
         };
         let result = load(
             "grant_type = \"client\"\nclient_id = \"cid\"\nscopes = \"read\"",
@@ -561,5 +601,39 @@ mod test {
             let result = load_with_token_endpoint(&format!("http://{}/token", host));
             proptest::prop_assert!(matches!(result, Err(ConfigError::InvalidEndpoint(_))));
         }
+    }
+    #[test]
+    fn the_device_code_grant_takes_its_endpoint_from_the_profile_or_the_metadata() {
+        let toml = with("grant_type = \"device\"");
+        assert!(matches!(
+            load(&toml, &none()),
+            Err(ConfigError::MissingField(key)) if key.contains("auth_server_device_endpoint")
+        ));
+        let discovered = Endpoints {
+            device: Some("https://idp.example.com/device".to_string()),
+            ..none()
+        };
+        let c = load(&toml, &discovered).unwrap();
+        assert_eq!(c.grant.kind(), GrantType::DeviceCode);
+        assert!(matches!(
+            &c.grant,
+            Grant::DeviceCode { device_endpoint } if device_endpoint == "https://idp.example.com/device"
+        ));
+        let explicit = with(
+            "grant_type = \"device_code\"\nauth_server_device_endpoint = \"https://other.example.com/device\"",
+        );
+        let c = load(&explicit, &discovered).unwrap();
+        assert!(matches!(
+            &c.grant,
+            Grant::DeviceCode { device_endpoint } if device_endpoint == "https://other.example.com/device"
+        ));
+        let insecure = with(
+            "grant_type = \"device_code\"\nauth_server_device_endpoint = \"http://idp.example.com/device\"",
+        );
+        assert!(matches!(
+            load(&insecure, &none()),
+            Err(ConfigError::InvalidEndpoint(_))
+        ));
+        assert!(c.needs_person());
     }
 }

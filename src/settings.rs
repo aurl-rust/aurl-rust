@@ -231,7 +231,7 @@ impl InitSettings {
             .map(|value| {
                 GrantType::parse(value).ok_or_else(|| {
                     invalid_init(&format!(
-                        "--grant must be authorization_code, client_credentials or password: {}",
+                        "--grant must be authorization_code, client_credentials, password or device_code: {}",
                         value
                     ))
                 })

@@ -152,7 +152,7 @@ pub struct InitOpts {
     /// OAuth2 client id (required when the profile is new)
     #[arg(long)]
     pub client_id: Option<String>,
-    /// Grant type: authorization_code, client_credentials or password. Default: authorization_code when the server supports it with PKCE
+    /// Grant type: authorization_code, client_credentials, password or device_code (for machines that can not open a browser). Default: authorization_code when the server supports it with PKCE
     #[arg(long)]
     pub grant: Option<String>,
     /// Scopes. Default for a new profile: openid, when the server lists it

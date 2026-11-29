@@ -71,7 +71,7 @@ fn warn_without_pkce(grant: GrantType, metadata: &AuthServerMetadata, warnings: 
 }
 
 fn unsupported_grant(grant: GrantType, metadata: &AuthServerMetadata) -> Option<String> {
-    (!metadata.supports_grant(grant.as_str())).then(|| {
+    (!metadata.supports_grant(grant.metadata_name())).then(|| {
         format!(
             "the server does not list {} in grant_types_supported (supported: {})",
             grant.as_str(),
@@ -137,6 +137,11 @@ pub fn plan(
     }
     if grant == GrantType::AuthorizationCode && metadata.authorization_endpoint.is_none() {
         return Err(invalid("the metadata has no authorization_endpoint"));
+    }
+    if grant == GrantType::DeviceCode && metadata.device_authorization_endpoint.is_none() {
+        return Err(invalid(
+            "the metadata has no device_authorization_endpoint, so the device_code grant can not be used",
+        ));
     }
 
     let had = |value: fn(&ProfileData) -> bool| existing.is_some_and(value);
@@ -417,6 +422,7 @@ mod test {
         AuthServerMetadata {
             issuer: "https://idp.example.com".to_string(),
             authorization_endpoint: Some("https://idp.example.com/authorize".to_string()),
+            device_authorization_endpoint: None,
             token_endpoint: Some("https://idp.example.com/token".to_string()),
             registration_endpoint: None,
             grant_types_supported: Some(vec![

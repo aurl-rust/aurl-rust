@@ -16,6 +16,8 @@ pub struct AuthServerMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_authorization_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_endpoint: Option<String>,
@@ -172,6 +174,10 @@ pub fn validate(metadata: &AuthServerMetadata, auth_server: &str) -> Result<(), 
     for (what, value) in [
         ("token_endpoint", &metadata.token_endpoint),
         ("authorization_endpoint", &metadata.authorization_endpoint),
+        (
+            "device_authorization_endpoint",
+            &metadata.device_authorization_endpoint,
+        ),
     ] {
         if let Some(value) = value {
             check_url(value, what)?;
@@ -188,6 +194,10 @@ pub fn cross_origin_endpoints(metadata: &AuthServerMetadata, auth_server: &str) 
     [
         ("token_endpoint", &metadata.token_endpoint),
         ("authorization_endpoint", &metadata.authorization_endpoint),
+        (
+            "device_authorization_endpoint",
+            &metadata.device_authorization_endpoint,
+        ),
     ]
     .into_iter()
     .filter_map(|(what, value)| {
@@ -340,6 +350,7 @@ mod test {
         AuthServerMetadata {
             issuer: issuer.to_string(),
             authorization_endpoint: Some(format!("{}/authorize", issuer.trim_end_matches('/'))),
+            device_authorization_endpoint: None,
             token_endpoint: Some(format!("{}/token", issuer.trim_end_matches('/'))),
             registration_endpoint: None,
             grant_types_supported: None,

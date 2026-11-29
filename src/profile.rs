@@ -68,6 +68,7 @@ pub struct ProfileData {
     pub scopes: Option<String>,
     pub redirect: Option<String>,
     pub auth_server_auth_endpoint: Option<String>,
+    pub auth_server_device_endpoint: Option<String>,
     pub auth_server_token_endpoint: Option<String>,
     pub default_content_type: Option<String>,
     pub default_user_agent: Option<String>,
@@ -89,6 +90,7 @@ pub enum ProfileKey {
     Scopes,
     Redirect,
     AuthServerAuthEndpoint,
+    AuthServerDeviceEndpoint,
     AuthServerTokenEndpoint,
     DefaultContentType,
     DefaultUserAgent,
@@ -100,7 +102,7 @@ pub enum ProfileKey {
 }
 
 impl ProfileKey {
-    pub const ALL: [ProfileKey; 17] = [
+    pub const ALL: [ProfileKey; 18] = [
         ProfileKey::AuthServer,
         ProfileKey::GrantType,
         ProfileKey::ClientId,
@@ -110,6 +112,7 @@ impl ProfileKey {
         ProfileKey::Scopes,
         ProfileKey::Redirect,
         ProfileKey::AuthServerAuthEndpoint,
+        ProfileKey::AuthServerDeviceEndpoint,
         ProfileKey::AuthServerTokenEndpoint,
         ProfileKey::DefaultContentType,
         ProfileKey::DefaultUserAgent,
@@ -131,6 +134,7 @@ impl ProfileKey {
             ProfileKey::Scopes => "scopes",
             ProfileKey::Redirect => "redirect",
             ProfileKey::AuthServerAuthEndpoint => "auth_server_auth_endpoint",
+            ProfileKey::AuthServerDeviceEndpoint => "auth_server_device_endpoint",
             ProfileKey::AuthServerTokenEndpoint => "auth_server_token_endpoint",
             ProfileKey::DefaultContentType => "default_content_type",
             ProfileKey::DefaultUserAgent => "default_user_agent",
@@ -165,6 +169,7 @@ impl ProfileData {
             scopes: string(ProfileKey::Scopes)?,
             redirect: string(ProfileKey::Redirect)?,
             auth_server_auth_endpoint: string(ProfileKey::AuthServerAuthEndpoint)?,
+            auth_server_device_endpoint: string(ProfileKey::AuthServerDeviceEndpoint)?,
             auth_server_token_endpoint: string(ProfileKey::AuthServerTokenEndpoint)?,
             default_content_type: string(ProfileKey::DefaultContentType)?,
             default_user_agent: string(ProfileKey::DefaultUserAgent)?,

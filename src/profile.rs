@@ -361,7 +361,7 @@ fn secret_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<SecretRef>,
             .ok_or_else(|| {
                 invalid(
                     key,
-                    "`keychain` must be a table with a non-empty `service` and `account` (strings), for example { keychain = { service = \"aurl\", account = \"idp\" } }",
+                    "`keychain` must be a table with a non-empty `service` (without `/`) and a non-empty `account` (strings), for example { keychain = { service = \"aurl\", account = \"idp\" } }",
                 )
             }),
         (Some((source, _)), None) => Err(invalid(
@@ -1133,6 +1133,7 @@ mod test {
             "{ keychain = { service = \"\", account = \"idp\" } }",
             "{ keychain = { service = \"aurl\", account = \"\" } }",
             "{ keychain = { service = \"aurl\", account = 1 } }",
+            "{ keychain = { service = \"a/b\", account = \"c\" } }",
             "{ keychain = { service = \"aurl\", account = \"idp\", extra = \"x\" } }",
         ] {
             let message = keychain_key_message(&format!("client_secret = {}", bad));
@@ -1143,7 +1144,7 @@ mod test {
     proptest! {
         #[test]
         fn a_keychain_reference_round_trips_for_any_service_and_account(
-            service in ".+",
+            service in "[^/]+",
             account in ".+",
         ) {
             let item = KeychainItem::new(service, account).unwrap();

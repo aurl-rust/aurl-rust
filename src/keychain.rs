@@ -15,7 +15,8 @@ pub struct KeychainItem {
 impl KeychainItem {
     pub fn new(service: impl Into<String>, account: impl Into<String>) -> Option<KeychainItem> {
         let (service, account) = (service.into(), account.into());
-        (!service.is_empty() && !account.is_empty()).then_some(KeychainItem { service, account })
+        (!service.is_empty() && !service.contains('/') && !account.is_empty())
+            .then_some(KeychainItem { service, account })
     }
 
     pub fn service(&self) -> &str {
@@ -54,6 +55,8 @@ pub enum KeychainFailure {
     #[cfg(not(windows))]
     Unsupported,
     Empty,
+    #[cfg(any(windows, test))]
+    LineBreak,
     TimedOut(Duration),
     Tool {
         program: String,
@@ -73,6 +76,8 @@ impl Display for KeychainFailure {
                 "can not be read: `keychain` works only on macOS and Windows; use `cmd` with `secret-tool` or `pass`"
             ),
             KeychainFailure::Empty => write!(f, "is empty"),
+            #[cfg(any(windows, test))]
+            KeychainFailure::LineBreak => write!(f, "contains a line break"),
             KeychainFailure::TimedOut(limit) => write!(
                 f,
                 "did not answer in {} seconds (see --timeout)",
@@ -84,6 +89,15 @@ impl Display for KeychainFailure {
             #[cfg(windows)]
             KeychainFailure::Platform(reason) => write!(f, "can not be read: {}", reason),
         }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn without_line_breaks(value: String) -> Result<String, KeychainFailure> {
+    if value.contains(['\n', '\r']) {
+        Err(KeychainFailure::LineBreak)
+    } else {
+        Ok(value)
     }
 }
 
@@ -229,7 +243,7 @@ mod platform {
     pub async fn read(item: &KeychainItem) -> Result<String, KeychainFailure> {
         let item = item.clone();
         tokio::task::spawn_blocking(move || match entry(&item)?.get_password() {
-            Ok(value) => Ok(value),
+            Ok(value) => super::without_line_breaks(value),
             Err(keyring::Error::NoEntry) => Err(KeychainFailure::NotFound),
             Err(e) => Err(KeychainFailure::Platform(reason(&e))),
         })
@@ -337,10 +351,45 @@ mod test {
         }
     }
 
+    #[test]
+    fn a_service_can_not_contain_a_slash_but_an_account_can() {
+        assert_eq!(KeychainItem::new("a/b", "c"), None);
+        assert!(KeychainItem::new("a", "b/c").is_some());
+    }
+
     proptest! {
         #[test]
+        fn the_windows_target_splits_back_at_the_first_slash(
+            service in "[^/]+",
+            account in ".+",
+        ) {
+            let item = item(&service, &account);
+            let target = item.windows_target();
+            let (head, tail) = target.split_once('/').unwrap();
+            prop_assert_eq!(head, service.as_str());
+            prop_assert_eq!(tail, account.as_str());
+        }
+
+        #[test]
+        fn a_value_without_a_line_break_is_accepted_unchanged(value in "[^\\r\\n]*") {
+            prop_assert_eq!(without_line_breaks(value.clone()), Ok(value));
+        }
+
+        #[test]
+        fn a_value_with_a_line_break_is_rejected_without_showing_it(
+            head in ".*",
+            tail in ".*",
+            line_break in prop::sample::select(vec!["\n", "\r", "\r\n"]),
+        ) {
+            let value = format!("SECRET-{}{}{}", head, line_break, tail);
+            let failure = without_line_breaks(value).unwrap_err();
+            prop_assert_eq!(&failure, &KeychainFailure::LineBreak);
+            prop_assert!(!failure.to_string().contains("SECRET-"));
+        }
+
+        #[test]
         fn security_args_keep_service_and_account_as_the_values_of_their_flags(
-            service in ".+",
+            service in "[^/]+",
             account in ".+",
         ) {
             let item = item(&service, &account);

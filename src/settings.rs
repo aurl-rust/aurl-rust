@@ -94,7 +94,7 @@ use crate::options::{
     StatusOpts,
 };
 use crate::output::Type as OutputMode;
-use crate::preset::{FixedServer, Preset, PresetArgs, PresetTarget};
+use crate::preset::{Preset, PresetArgs};
 use crate::profile::{ProfileError, is_valid_name};
 use crate::redact::{ByteCount, RedactedHeaders, redact_argument, redact_url_str};
 use crate::report::Format;
@@ -238,7 +238,6 @@ pub enum SecretInput {
 pub struct InitSettings {
     pub profile: String,
     pub auth_server: String,
-    pub fixed: Option<FixedServer>,
     pub client_id: Option<String>,
     pub register: bool,
     pub grant: Option<GrantType>,
@@ -274,28 +273,23 @@ impl InitSettings {
             (None, true) => Some(SecretInput::Stdin),
             (None, false) => None,
         };
-        let (auth_server, fixed) = match (opts.auth_server, opts.preset) {
+        let auth_server = match (opts.auth_server, opts.preset) {
             (Some(url), None) => {
                 reject_preset_options(&opts.domain, &opts.tenant, &opts.realm)?;
-                (required("--auth-server", url)?, None)
+                required("--auth-server", url)?
             }
-            (None, Some(service)) => match preset_of(service)
-                .target(&PresetArgs {
+            (None, Some(service)) => preset_of(service)
+                .auth_server(&PresetArgs {
                     domain: opts.domain,
                     tenant: opts.tenant,
                     realm: opts.realm,
                 })
-                .map_err(SettingsError::Init)?
-            {
-                PresetTarget::AuthServer(url) => (url, None),
-                PresetTarget::Fixed(server) => (server.url.to_string(), Some(server)),
-            },
+                .map_err(SettingsError::Init)?,
             _ => return Err(invalid_init("pass --auth-server or --preset")),
         };
         Ok(InitSettings {
             profile: opts.profile,
             auth_server,
-            fixed,
             client_id: non_empty("--client-id", opts.client_id)?,
             register: opts.register,
             grant,
@@ -509,7 +503,6 @@ fn preset_of(service: PresetService) -> Preset {
         PresetService::Okta => Preset::Okta,
         PresetService::Keycloak => Preset::Keycloak,
         PresetService::Google => Preset::Google,
-        PresetService::Github => Preset::GitHub,
     }
 }
 

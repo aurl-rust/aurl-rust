@@ -5,7 +5,9 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
+use crate::keychain::{KeychainFailure, KeychainItem, OsKeychain, SecretStore, registration_hint};
+
+pub(crate) const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
 
 #[derive(Clone, PartialEq)]
 pub struct Secret(String);
@@ -59,6 +61,7 @@ pub enum SecretRef {
     Literal(String),
     Env(String),
     Command(CommandLine),
+    Keychain(KeychainItem),
 }
 
 impl fmt::Debug for SecretRef {
@@ -67,6 +70,7 @@ impl fmt::Debug for SecretRef {
             SecretRef::Literal(_) => write!(f, "Literal(<redacted>)"),
             SecretRef::Env(name) => write!(f, "Env({})", name),
             SecretRef::Command(line) => write!(f, "Command({:?})", line),
+            SecretRef::Keychain(item) => write!(f, "Keychain({:?})", item),
         }
     }
 }
@@ -78,13 +82,17 @@ pub enum SecretError {
         program: String,
         failure: CommandFailure,
     },
+    Keychain {
+        item: KeychainItem,
+        failure: KeychainFailure,
+    },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CommandFailure {
     NotStarted(String),
     Unreadable(String),
-    Exited(String),
+    Exited { code: Option<i32>, status: String },
     TimedOut(Duration),
     Empty,
     TooLong,
@@ -97,7 +105,7 @@ impl Display for CommandFailure {
         match self {
             CommandFailure::NotStarted(reason) => write!(f, "can not be started: {}", reason),
             CommandFailure::Unreadable(reason) => write!(f, "can not be read: {}", reason),
-            CommandFailure::Exited(status) => write!(f, "failed ({})", status),
+            CommandFailure::Exited { status, .. } => write!(f, "failed ({})", status),
             CommandFailure::TimedOut(limit) => write!(
                 f,
                 "did not finish in {} seconds (see --timeout)",
@@ -122,6 +130,13 @@ impl Display for SecretError {
             SecretError::Command { program, failure } => {
                 write!(f, "the command `{}` {}", program, failure)
             }
+            SecretError::Keychain { item, failure } => {
+                write!(f, "the keychain item {} {}", item, failure)?;
+                if *failure == KeychainFailure::NotFound {
+                    write!(f, ". {}", registration_hint(item))?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -130,6 +145,7 @@ impl SecretRef {
     pub async fn resolve(
         &self,
         get_env: impl Fn(&str) -> Option<String>,
+        store: &impl SecretStore,
         command_timeout: Duration,
     ) -> Result<Secret, SecretError> {
         match self {
@@ -138,27 +154,47 @@ impl SecretRef {
                 .filter(|v| !v.is_empty())
                 .map(Secret)
                 .ok_or_else(|| SecretError::EnvNotSet(name.clone())),
-            SecretRef::Command(line) => tokio::time::timeout(command_timeout, output_of(line))
+            SecretRef::Command(line) => {
+                tokio::time::timeout(command_timeout, output_of(&line.program, &line.args))
+                    .await
+                    .unwrap_or(Err(CommandFailure::TimedOut(command_timeout)))
+                    .and_then(single_line)
+                    .map(Secret)
+                    .map_err(|failure| SecretError::Command {
+                        program: line.program.clone(),
+                        failure,
+                    })
+            }
+            SecretRef::Keychain(item) => tokio::time::timeout(command_timeout, store.read(item))
                 .await
-                .unwrap_or(Err(CommandFailure::TimedOut(command_timeout)))
-                .and_then(single_line)
-                .map(Secret)
-                .map_err(|failure| SecretError::Command {
-                    program: line.program.clone(),
+                .unwrap_or(Err(KeychainFailure::TimedOut(command_timeout)))
+                .and_then(|value| {
+                    if value.is_empty() {
+                        Err(KeychainFailure::Empty)
+                    } else {
+                        Ok(Secret(value))
+                    }
+                })
+                .map_err(|failure| SecretError::Keychain {
+                    item: item.clone(),
                     failure,
                 }),
         }
     }
 
     pub async fn resolve_from_env(&self, command_timeout: Duration) -> Result<Secret, SecretError> {
-        self.resolve(|name| std::env::var(name).ok(), command_timeout)
-            .await
+        self.resolve(
+            |name| std::env::var(name).ok(),
+            &OsKeychain,
+            command_timeout,
+        )
+        .await
     }
 }
 
-async fn output_of(line: &CommandLine) -> Result<Vec<u8>, CommandFailure> {
-    let mut child = Command::new(&line.program)
-        .args(&line.args)
+pub(crate) async fn output_of(program: &str, args: &[String]) -> Result<Vec<u8>, CommandFailure> {
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -178,12 +214,15 @@ async fn output_of(line: &CommandLine) -> Result<Vec<u8>, CommandFailure> {
     }
     let status = child.wait().await.map_err(unreadable)?;
     if !status.success() {
-        return Err(CommandFailure::Exited(status.to_string()));
+        return Err(CommandFailure::Exited {
+            code: status.code(),
+            status: status.to_string(),
+        });
     }
     Ok(output)
 }
 
-fn single_line(output: Vec<u8>) -> Result<String, CommandFailure> {
+pub(crate) fn single_line(output: Vec<u8>) -> Result<String, CommandFailure> {
     let text = String::from_utf8(output).map_err(|_| CommandFailure::NotText)?;
     let line = text
         .strip_suffix('\n')
@@ -201,6 +240,7 @@ fn single_line(output: Vec<u8>) -> Result<String, CommandFailure> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::keychain::fake::{FakeStore, NoStore};
     use proptest::prelude::*;
 
     const LIMIT: Duration = Duration::from_secs(5);
@@ -212,7 +252,7 @@ mod test {
     #[tokio::test]
     async fn literal_resolves_to_itself() {
         let secret = SecretRef::Literal("s3cret".into())
-            .resolve(|_| None, LIMIT)
+            .resolve(|_| None, &NoStore, LIMIT)
             .await
             .unwrap();
         assert_eq!(secret.expose(), "s3cret");
@@ -223,6 +263,7 @@ mod test {
         let secret = SecretRef::Env("IDP_SECRET".into())
             .resolve(
                 |k| (k == "IDP_SECRET").then(|| "from-env".to_string()),
+                &NoStore,
                 LIMIT,
             )
             .await
@@ -234,11 +275,11 @@ mod test {
     async fn missing_or_empty_env_is_an_error_that_names_the_variable() {
         let r = SecretRef::Env("IDP_SECRET".into());
         assert_eq!(
-            r.resolve(|_| None, LIMIT).await,
+            r.resolve(|_| None, &NoStore, LIMIT).await,
             Err(SecretError::EnvNotSet("IDP_SECRET".into()))
         );
         assert_eq!(
-            r.resolve(|_| Some(String::new()), LIMIT).await,
+            r.resolve(|_| Some(String::new()), &NoStore, LIMIT).await,
             Err(SecretError::EnvNotSet("IDP_SECRET".into()))
         );
     }
@@ -247,7 +288,7 @@ mod test {
     async fn debug_never_shows_the_value() {
         let literal = SecretRef::Literal("s3cret".into());
         assert!(!format!("{:?}", literal).contains("s3cret"));
-        let resolved = literal.resolve(|_| None, LIMIT).await.unwrap();
+        let resolved = literal.resolve(|_| None, &NoStore, LIMIT).await.unwrap();
         assert!(!format!("{:?}", resolved).contains("s3cret"));
     }
 
@@ -287,7 +328,7 @@ mod test {
     #[tokio::test]
     async fn arguments_reach_the_program_without_a_shell() {
         let secret = command(&["printf", "%s", "$HOME; echo `id`"])
-            .resolve(|_| None, LIMIT)
+            .resolve(|_| None, &NoStore, LIMIT)
             .await
             .unwrap();
         assert_eq!(secret.expose(), "$HOME; echo `id`");
@@ -296,11 +337,100 @@ mod test {
     #[tokio::test]
     async fn a_program_that_does_not_exist_is_an_error_that_names_it() {
         let result = command(&["aurl-test-no-such-program", "s3cret"])
-            .resolve(|_| None, LIMIT)
+            .resolve(|_| None, &NoStore, LIMIT)
             .await;
         let message = result.unwrap_err().to_string();
         assert!(message.contains("aurl-test-no-such-program"), "{}", message);
         assert!(!message.contains("s3cret"), "{}", message);
+    }
+
+    fn keychain() -> (SecretRef, KeychainItem) {
+        let item = KeychainItem::new("aurl", "idp/client_secret").unwrap();
+        (SecretRef::Keychain(item.clone()), item)
+    }
+
+    fn store(read: Result<&str, KeychainFailure>) -> FakeStore {
+        FakeStore {
+            read: read.map(str::to_string),
+            presence: crate::keychain::Presence::Present,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_keychain_item_resolves_to_what_the_store_returns() {
+        let (reference, _) = keychain();
+        let secret = reference
+            .resolve(|_| None, &store(Ok("from-keychain")), LIMIT)
+            .await
+            .unwrap();
+        assert_eq!(secret.expose(), "from-keychain");
+    }
+
+    #[tokio::test]
+    async fn a_missing_keychain_item_names_the_item_and_how_to_add_it() {
+        let (reference, _) = keychain();
+        let message = reference
+            .resolve(|_| None, &store(Err(KeychainFailure::NotFound)), LIMIT)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`aurl`") && message.contains("`idp/client_secret`"),
+            "{}",
+            message
+        );
+        assert!(
+            message.contains("add-generic-password") || message.contains("Credential Manager"),
+            "{}",
+            message
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_value_or_a_refusal_is_an_error_that_shows_no_value() {
+        let (reference, item) = keychain();
+        for failure in [
+            Ok(""),
+            #[cfg(windows)]
+            Err(KeychainFailure::Platform(
+                "Credential Manager denied access",
+            )),
+            #[cfg(not(windows))]
+            Err(KeychainFailure::Unsupported),
+        ] {
+            let error = reference
+                .resolve(|_| None, &store(failure), LIMIT)
+                .await
+                .unwrap_err();
+            assert!(matches!(&error, SecretError::Keychain { item: i, .. } if *i == item));
+            assert!(error.to_string().contains("`idp/client_secret`"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_that_does_not_answer_times_out() {
+        let (reference, _) = keychain();
+        let limit = Duration::from_millis(50);
+        let error = reference
+            .resolve(|_| None, &crate::keychain::fake::HangingStore, limit)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SecretError::Keychain {
+                failure: KeychainFailure::TimedOut(l),
+                ..
+            } if l == limit
+        ));
+    }
+
+    #[test]
+    fn debug_of_a_keychain_reference_shows_the_item_only() {
+        let (reference, _) = keychain();
+        assert_eq!(
+            format!("{:?}", reference),
+            "Keychain(KeychainItem { service: \"aurl\", account: \"idp/client_secret\" })"
+        );
     }
 
     proptest! {

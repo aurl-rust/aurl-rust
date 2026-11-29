@@ -362,6 +362,12 @@ aurl reads a reference only when it has to request a token. While a cached token
 - **Windows**: aurl reads the generic credential in Credential Manager whose network address (target name) is `<service>/<account>`.
 - Errors name only the service and the account, never the value. `aurl profile doctor` checks that the item exists without reading its value; when it can not tell, it reports `not checked`.
 
+Why aurl runs `security` instead of calling the Keychain API itself: the Keychain remembers which program may read an item by its code signature. A program with another signature is asked about again, and "Always Allow" lasts only while the signature stays the same. The release binaries of aurl are not signed with an Apple Developer ID: the arm64 binary has an ad-hoc signature that changes with every release, and the x86_64 binary has none. A permission given to aurl would therefore not survive an update. An item created with `security` trusts the `security` tool, which Apple signs. In a check on macOS 26, reading such an item through `security` raised no prompt with either of two aurl releases.
+
+Create the item with `security`, as shown above. An item created by another app, such as Keychain Access, trusts that app and may ask you the first time `security` reads it.
+
+Signed and notarized macOS releases cost an Apple Developer Program membership every year. If you want them, please sponsor the project.
+
 #### Secret commands
 
 `cmd` is a list: the program, then its arguments. Use it to read a secret from a password manager or a cloud secret manager.

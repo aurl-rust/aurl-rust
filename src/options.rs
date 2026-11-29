@@ -244,6 +244,14 @@ pub enum ProfileAction {
     List,
     /// Show a profile (secrets are hidden)
     Show(ProfileArgs),
+    /// Check a profile, the server's support for its grant, secrets, reachability of the token endpoint and the cached token
+    Doctor {
+        #[command(flatten)]
+        target: ProfileArgs,
+        /// Timeout in seconds for fetching the metadata and reaching the token endpoint
+        #[arg(long, default_value = "30")]
+        timeout: u64,
+    },
     /// Check that a profile is complete and its endpoints are known
     Validate {
         #[command(flatten)]

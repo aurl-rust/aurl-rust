@@ -33,8 +33,8 @@
 //!
 //! | オプション                 | 設定                      | 使う場所                               |
 //! |----------------------------|---------------------------|----------------------------------------|
-//! | `list` / `show` / `validate` | `task`                  | `cli::execute_profile`                 |
-//! | `validate --timeout`       | `task.timeout`            | メタデータの取得                       |
+//! | `list` / `show` / `validate` / `doctor` | `task`                  | `cli::execute_profile`                 |
+//! | `validate --timeout` / `doctor --timeout` | `task.timeout` | メタデータの取得・トークンエンドポイントへの接続 |
 //! | `--json`                   | `format`                  | `cli`・`main`（`report`）              |
 //! | `--timeout`                | `timeout`                 | メタデータの取得                       |
 //! | `-v, --verbose`            | （`main` でロガーに渡す） | ロガー                                 |
@@ -311,6 +311,7 @@ pub enum ProfileTask {
     List,
     Show(String),
     Validate { profile: String, timeout: Duration },
+    Doctor { profile: String, timeout: Duration },
 }
 
 #[derive(Debug)]
@@ -324,6 +325,10 @@ impl ProfileSettings {
         let task = match opts.action {
             ProfileAction::List => ProfileTask::List,
             ProfileAction::Show(target) => ProfileTask::Show(profile_name(target)?),
+            ProfileAction::Doctor { target, timeout } => ProfileTask::Doctor {
+                profile: profile_name(target)?,
+                timeout: Duration::from_secs(timeout),
+            },
             ProfileAction::Validate { target, timeout } => ProfileTask::Validate {
                 profile: profile_name(target)?,
                 timeout: Duration::from_secs(timeout),

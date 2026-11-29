@@ -7,9 +7,12 @@ use reqwest::{Client, ClientBuilder, StatusCode};
 
 use crate::auth_server_store::AuthServerStore;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, discover, validate};
+use crate::doctor::{self, Check, Status};
+use crate::error_chain::HttpError;
 use crate::init::{InitError, Stores, read_secret_from_stdin};
 use crate::oauth2::{
-    AccessTokenError, CacheError, ConfigError, Endpoints, OAuth2Config, TokenCache, needs_discovery,
+    AccessTokenError, CacheError, ConfigError, Endpoints, GrantType, OAuth2Config, TokenCache,
+    needs_discovery,
 };
 use crate::options::{Command, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileOpts, StatusOpts};
 use crate::paths::{ConfigPaths, PathsError};
@@ -55,6 +58,7 @@ pub struct Outcome {
     pub body: String,
     pub status: Option<StatusCode>,
     pub sign_in_needed: bool,
+    pub unhealthy: bool,
 }
 
 pub mod exit_code {
@@ -81,10 +85,14 @@ impl Outcome {
             body,
             status: None,
             sign_in_needed: false,
+            unhealthy: false,
         }
     }
 
     pub fn exit_code(&self) -> i32 {
+        if self.unhealthy {
+            return exit_code::ERROR;
+        }
         if self.sign_in_needed {
             return exit_code::AUTH_REQUIRED;
         }
@@ -242,6 +250,14 @@ async fn execute_profile(opts: ProfileOpts) -> Result<Outcome, AppError> {
             let data = profiles.require(&name).map_err(AppError::Profile)?;
             profile_view::show(&name, &data, settings.format)
         }
+        ProfileTask::Doctor { profile, timeout } => {
+            let client = build_client(internal_client_builder())?;
+            let checks = doctor_checks(&profile, &paths, &client, timeout).await;
+            return Ok(Outcome {
+                unhealthy: !doctor::healthy(&checks),
+                ..Outcome::completed(doctor::render(&profile, &checks, settings.format))
+            });
+        }
         ProfileTask::Validate { profile, timeout } => {
             let client = build_client(internal_client_builder())?;
             let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
@@ -250,6 +266,100 @@ async fn execute_profile(opts: ProfileOpts) -> Result<Outcome, AppError> {
         }
     };
     Ok(Outcome::completed(body))
+}
+
+async fn doctor_checks(
+    name: &str,
+    paths: &ConfigPaths,
+    client: &Client,
+    timeout: Duration,
+) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let profiles = ProfileStore::new(paths.profiles_dir());
+    let data = match profiles.require(name) {
+        Ok(data) => {
+            checks.push(Check::new("profile", Status::Ok, "read"));
+            data
+        }
+        Err(e) => {
+            checks.push(Check::new("profile", Status::Fail, e.to_string()));
+            return checks;
+        }
+    };
+    let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
+    let endpoints = match endpoints_for(&data, client, &auth_servers, timeout).await {
+        Ok((endpoints, origin)) => {
+            let detail = match origin {
+                EndpointOrigin::NotNeeded => "given in the profile",
+                EndpointOrigin::Cache => "from the cached metadata",
+                EndpointOrigin::Discovered => "discovered from the metadata",
+            };
+            checks.push(Check::new("endpoints", Status::Ok, detail));
+            endpoints
+        }
+        Err(e) => {
+            checks.push(Check::new("endpoints", Status::Fail, e.to_string()));
+            return checks;
+        }
+    };
+    let config = match OAuth2Config::from_profile(&data, &endpoints) {
+        Ok(config) => {
+            checks.push(Check::new("configuration", Status::Ok, "complete"));
+            config
+        }
+        Err(e) => {
+            checks.push(Check::new("configuration", Status::Fail, e.to_string()));
+            return checks;
+        }
+    };
+    let grant = config.grant.kind();
+    if let Some(metadata) = data
+        .auth_server
+        .as_deref()
+        .and_then(|server| auth_servers.load(server))
+    {
+        checks.extend(doctor::server_support(grant, &metadata));
+    }
+    let env_is_set = |var: &str| std::env::var_os(var).is_some();
+    checks.push(doctor::secret_available(
+        "client_secret",
+        data.client_secret.as_ref(),
+        env_is_set,
+    ));
+    if grant == GrantType::Password {
+        checks.push(doctor::secret_available(
+            "password",
+            data.password.as_ref(),
+            env_is_set,
+        ));
+    }
+    checks.push(
+        match client
+            .get(&config.token_endpoint)
+            .timeout(timeout)
+            .send()
+            .await
+        {
+            Ok(response) => Check::new(
+                "token endpoint",
+                Status::Ok,
+                format!("reachable (HTTP {})", response.status().as_u16()),
+            ),
+            Err(e) => Check::new(
+                "token endpoint",
+                Status::Fail,
+                HttpError::from(e).to_string(),
+            ),
+        },
+    );
+    let session = Session::read(
+        &TokenCache::new(paths.token_dir()),
+        name,
+        grant,
+        &config.fingerprint(),
+    );
+    checks.push(doctor::token_cache(&session));
+    checks
 }
 
 fn render(session: &Session, format: Format) -> String {

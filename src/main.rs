@@ -8,6 +8,7 @@ mod authserver;
 mod cli;
 mod digest;
 mod discovery;
+mod doctor;
 mod error_chain;
 mod fsutil;
 mod host_pattern;

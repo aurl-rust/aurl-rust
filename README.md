@@ -21,10 +21,20 @@ or with [mise](https://mise.jdx.dev/) (v1.0.0 and later; macOS x86_64 and arm64,
 
 ```
 $ mise use -g github:aurl-rust/aurl-rust
-$ mise use -g github:aurl-rust/aurl-rust@1.0.0    # a version
+$ mise use -g github:aurl-rust/aurl-rust@1.0.1    # a version
 ```
 
-mise downloads the release archive for your OS (`aurl-rust-<target>.zip`, which holds only the `aurl` command). The releases before 1.0.0 have other file names, a macOS build only and the command `aurl-rust`, so a version older than 1.0.0 does not work. `mise` can not run a script on install, so write the agent skill yourself: see [Agent skill](#agent-skill).
+mise downloads the release archive for your OS (`aurl-rust-<target>.zip`, which holds only the `aurl` command). The releases before 1.0.0 have other file names, a macOS build only and the command `aurl-rust`, so a version older than 1.0.0 does not work.
+
+mise hides a release that is younger than its `minimum_release_age` setting. Until a release is old enough, `mise use -g github:aurl-rust/aurl-rust` picks the newest release it can see, which is 0.1.3 and fails with `No matching asset found`. Give the version (`@1.0.1`) to install right after a release.
+
+To write the agent skill when mise installs aurl, add `postinstall` to `mise.toml` (see [Agent skill](#agent-skill)):
+
+```toml
+[tools."github:aurl-rust/aurl-rust"]
+version = "1.0.1"
+postinstall = '"$MISE_TOOL_INSTALL_PATH/aurl" skill install --agent claude'
+```
 
 The command is `aurl`.
 
@@ -41,7 +51,7 @@ Claude Code, as a plugin:
 /plugin install aurl@aurl
 ```
 
-Claude Code and Cursor, from the binary (needed after `cargo install` or `mise`, which can not run a script on install):
+Claude Code and Cursor, from the binary (needed after `cargo install`; with mise, `postinstall` can do it, see [Install](#install)):
 
 ```
 $ aurl skill install --agent claude,cursor            # your home directory: ~/.claude/skills/aurl/ and ~/.cursor/skills/aurl/

@@ -11,6 +11,7 @@ use crate::doctor::{self, Check, Status};
 use crate::error_chain::HttpError;
 use crate::exec::{self, ExecError};
 use crate::init::{InitError, Stores, read_secret_from_stdin};
+use crate::keychain::{OsKeychain, Presence, SecretStore};
 use crate::oauth2::{
     AccessTokenError, CacheError, ConfigError, Endpoints, GrantType, OAuth2Config, TokenCache,
     needs_discovery,
@@ -25,6 +26,7 @@ use crate::report::{self, Format};
 use crate::request::{
     Clients, Dispatcher, RequestError, Response, TokenAccess, same_origin_redirect_policy,
 };
+use crate::secret::SecretRef;
 use crate::session::Session;
 use crate::settings::{
     ExecSettings, InitSettings, LoginSettings, LogoutSettings, ProfileSettings, ProfileTask,
@@ -371,6 +373,20 @@ async fn execute_profile(opts: ProfileOpts) -> Result<Outcome, AppError> {
     Ok(Outcome::completed(body))
 }
 
+async fn keychain_presence(secret: Option<&SecretRef>, timeout: Duration) -> Option<Presence> {
+    let Some(SecretRef::Keychain(item)) = secret else {
+        return None;
+    };
+    Some(
+        tokio::time::timeout(timeout, OsKeychain.presence(item))
+            .await
+            .unwrap_or(Presence::Unknown(format!(
+                "no answer in {} seconds",
+                timeout.as_secs()
+            ))),
+    )
+}
+
 async fn doctor_checks(
     name: &str,
     paths: &ConfigPaths,
@@ -431,16 +447,20 @@ async fn doctor_checks(
         checks.extend(doctor::server_support(grant, &metadata));
     }
     let env_is_set = |var: &str| std::env::var_os(var).is_some();
+    let client_secret_presence = keychain_presence(data.client_secret.as_ref(), timeout).await;
     checks.push(doctor::secret_available(
         "client_secret",
         data.client_secret.as_ref(),
         env_is_set,
+        client_secret_presence.as_ref(),
     ));
     if grant == GrantType::Password {
+        let password_presence = keychain_presence(data.password.as_ref(), timeout).await;
         checks.push(doctor::secret_available(
             "password",
             data.password.as_ref(),
             env_is_set,
+            password_presence.as_ref(),
         ));
     }
     checks.push(

@@ -13,6 +13,9 @@ fn secret_json(secret: &SecretRef) -> Value {
         SecretRef::Literal(_) => json!(REDACTED),
         SecretRef::Env(name) => json!({ "env": name }),
         SecretRef::Command(line) => json!({ "cmd": line.program() }),
+        SecretRef::Keychain(item) => {
+            json!({ "keychain": { "service": item.service(), "account": item.account() } })
+        }
     }
 }
 
@@ -21,6 +24,11 @@ fn secret_text(secret: &SecretRef) -> String {
         SecretRef::Literal(_) => REDACTED.to_string(),
         SecretRef::Env(name) => format!("{{ env = {:?} }}", name),
         SecretRef::Command(line) => format!("{{ cmd = {:?} }} (arguments hidden)", line.program()),
+        SecretRef::Keychain(item) => format!(
+            "{{ keychain = {{ service = {:?}, account = {:?} }} }}",
+            item.service(),
+            item.account()
+        ),
     }
 }
 
@@ -148,6 +156,22 @@ mod test {
             assert!(text.contains("pass"), "{}", text);
             assert!(!text.contains("SECRET-arg"), "{}", text);
         }
+    }
+
+    #[test]
+    fn a_keychain_secret_shows_the_item_in_both_formats() {
+        let data = ProfileData::parse(
+            r#"client_secret = { keychain = { service = "aurl", account = "idp" } }"#,
+        )
+        .unwrap();
+        let plain = show("dev", &data, Version::running(), Format::Plain);
+        assert!(plain.contains("service = \"aurl\"") && plain.contains("account = \"idp\""));
+        let json = show("dev", &data, Version::running(), Format::Json);
+        assert!(
+            json.contains(r#""keychain":{"account":"idp","service":"aurl"}"#),
+            "{}",
+            json
+        );
     }
 
     #[test]

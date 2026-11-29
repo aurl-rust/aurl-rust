@@ -14,6 +14,7 @@ mod exec;
 mod fsutil;
 mod host_pattern;
 mod init;
+mod keychain;
 mod logger;
 mod oauth2;
 mod options;

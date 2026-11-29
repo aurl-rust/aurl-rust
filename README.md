@@ -364,6 +364,22 @@ aurl reads a reference only when it has to request a token. While a cached token
 - Each command must finish within `--timeout` (30 seconds by default), also with `--non-interactive`.
 - aurl never prints the arguments or the output. Other users of the machine may see the arguments in the process list, so do not put the secret itself in them.
 
+#### macOS Keychain
+
+aurl has no built-in Keychain source yet. Read an item with the `security` tool that ships with macOS:
+
+```sh
+security add-generic-password -s aurl -a idp -w   # no value after -w: it asks for the secret
+```
+
+```toml
+client_secret = { cmd = ["security", "find-generic-password", "-s", "aurl", "-a", "idp", "-w"] }
+```
+
+Why `security` and not a program of aurl's own: the Keychain remembers which program may read an item by its code signature. A program with another signature is asked about again, and "Always Allow" lasts only while the signature stays the same. The release binaries of aurl are not signed with an Apple Developer ID, so a signature-based permission would not survive an update. An item created with `security` trusts the `security` tool, which Apple signs, so reading it through `security` does not depend on which aurl you run.
+
+Signed and notarized macOS releases cost an Apple Developer Program membership every year. If you want them, please sponsor the project.
+
 ### Example: authorization code with PKCE
 
 ```toml

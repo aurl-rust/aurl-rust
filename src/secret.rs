@@ -1,13 +1,8 @@
 use std::fmt::{self, Display};
-use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
-
+use crate::command::{CommandFailure, output_of, single_line, within};
 use crate::keychain::{KeychainFailure, KeychainItem, OsKeychain, SecretStore, registration_hint};
-
-pub(crate) const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
 
 #[derive(Clone, PartialEq)]
 pub struct Secret(String);
@@ -88,39 +83,6 @@ pub enum SecretError {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum CommandFailure {
-    NotStarted(String),
-    Unreadable(String),
-    Exited { code: Option<i32>, status: String },
-    TimedOut(Duration),
-    Empty,
-    TooLong,
-    NotText,
-    ManyLines,
-}
-
-impl Display for CommandFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CommandFailure::NotStarted(reason) => write!(f, "can not be started: {}", reason),
-            CommandFailure::Unreadable(reason) => write!(f, "can not be read: {}", reason),
-            CommandFailure::Exited { status, .. } => write!(f, "failed ({})", status),
-            CommandFailure::TimedOut(limit) => write!(
-                f,
-                "did not finish in {} seconds (see --timeout)",
-                limit.as_secs()
-            ),
-            CommandFailure::Empty => write!(f, "printed nothing"),
-            CommandFailure::TooLong => {
-                write!(f, "printed more than {} bytes", MAX_COMMAND_OUTPUT)
-            }
-            CommandFailure::NotText => write!(f, "printed something that is not UTF-8 text"),
-            CommandFailure::ManyLines => write!(f, "printed more than one line"),
-        }
-    }
-}
-
 impl Display for SecretError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -154,31 +116,33 @@ impl SecretRef {
                 .filter(|v| !v.is_empty())
                 .map(Secret)
                 .ok_or_else(|| SecretError::EnvNotSet(name.clone())),
-            SecretRef::Command(line) => {
-                tokio::time::timeout(command_timeout, output_of(&line.program, &line.args))
-                    .await
-                    .unwrap_or(Err(CommandFailure::TimedOut(command_timeout)))
-                    .and_then(single_line)
-                    .map(Secret)
-                    .map_err(|failure| SecretError::Command {
-                        program: line.program.clone(),
-                        failure,
-                    })
-            }
-            SecretRef::Keychain(item) => tokio::time::timeout(command_timeout, store.read(item))
-                .await
-                .unwrap_or(Err(KeychainFailure::TimedOut(command_timeout)))
-                .and_then(|value| {
-                    if value.is_empty() {
-                        Err(KeychainFailure::Empty)
-                    } else {
-                        Ok(Secret(value))
-                    }
-                })
-                .map_err(|failure| SecretError::Keychain {
-                    item: item.clone(),
-                    failure,
-                }),
+            SecretRef::Command(line) => within(
+                command_timeout,
+                output_of(&line.program, &line.args),
+                || Err(CommandFailure::TimedOut(command_timeout)),
+            )
+            .await
+            .and_then(single_line)
+            .map(Secret)
+            .map_err(|failure| SecretError::Command {
+                program: line.program.clone(),
+                failure,
+            }),
+            SecretRef::Keychain(item) => within(command_timeout, store.read(item), || {
+                Err(KeychainFailure::TimedOut(command_timeout))
+            })
+            .await
+            .and_then(|value| {
+                if value.is_empty() {
+                    Err(KeychainFailure::Empty)
+                } else {
+                    Ok(Secret(value))
+                }
+            })
+            .map_err(|failure| SecretError::Keychain {
+                item: item.clone(),
+                failure,
+            }),
         }
     }
 
@@ -192,56 +156,10 @@ impl SecretRef {
     }
 }
 
-pub(crate) async fn output_of(program: &str, args: &[String]) -> Result<Vec<u8>, CommandFailure> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| CommandFailure::NotStarted(e.to_string()))?;
-    let unreadable = |e: std::io::Error| CommandFailure::Unreadable(e.to_string());
-    let mut output = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        stdout
-            .take(MAX_COMMAND_OUTPUT as u64 + 1)
-            .read_to_end(&mut output)
-            .await
-            .map_err(unreadable)?;
-    }
-    if output.len() > MAX_COMMAND_OUTPUT {
-        return Err(CommandFailure::TooLong);
-    }
-    let status = child.wait().await.map_err(unreadable)?;
-    if !status.success() {
-        return Err(CommandFailure::Exited {
-            code: status.code(),
-            status: status.to_string(),
-        });
-    }
-    Ok(output)
-}
-
-pub(crate) fn single_line(output: Vec<u8>) -> Result<String, CommandFailure> {
-    let text = String::from_utf8(output).map_err(|_| CommandFailure::NotText)?;
-    let line = text
-        .strip_suffix('\n')
-        .map(|rest| rest.strip_suffix('\r').unwrap_or(rest))
-        .unwrap_or(&text);
-    if line.is_empty() {
-        return Err(CommandFailure::Empty);
-    }
-    if line.contains(['\n', '\r']) {
-        return Err(CommandFailure::ManyLines);
-    }
-    Ok(line.to_string())
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
     use crate::keychain::fake::{FakeStore, NoStore};
-    use proptest::prelude::*;
 
     const LIMIT: Duration = Duration::from_secs(5);
 
@@ -303,25 +221,6 @@ mod test {
         let shown = format!("{:?}", command(&["op", "read", "s3cret"]));
         assert!(shown.contains("\"op\""), "{}", shown);
         assert!(!shown.contains("s3cret"), "{}", shown);
-    }
-
-    #[test]
-    fn only_the_final_line_break_is_removed() {
-        for (output, expected) in [
-            ("secret", "secret"),
-            ("secret\n", "secret"),
-            ("secret\r\n", "secret"),
-            (" secret \n", " secret "),
-        ] {
-            assert_eq!(single_line(output.into()), Ok(expected.to_string()));
-        }
-        for output in ["", "\n", "\r\n"] {
-            assert_eq!(single_line(output.into()), Err(CommandFailure::Empty));
-        }
-        for output in ["a\nb", "a\n\n", "a\r", "\na"] {
-            assert_eq!(single_line(output.into()), Err(CommandFailure::ManyLines));
-        }
-        assert_eq!(single_line(vec![0xff]), Err(CommandFailure::NotText));
     }
 
     #[cfg(unix)]
@@ -431,19 +330,5 @@ mod test {
             format!("{:?}", reference),
             "Keychain(KeychainItem { service: \"aurl\", account: \"idp/client_secret\" })"
         );
-    }
-
-    proptest! {
-        #[test]
-        fn an_accepted_output_is_one_non_empty_line_of_the_output(
-            output in proptest::collection::vec(any::<u8>(), 0..64),
-        ) {
-            if let Ok(line) = single_line(output.clone()) {
-                prop_assert!(!line.is_empty());
-                prop_assert!(!line.contains(['\n', '\r']));
-                prop_assert!(output.starts_with(line.as_bytes()));
-                prop_assert!(output.len() - line.len() <= 2);
-            }
-        }
     }
 }

@@ -1,7 +1,7 @@
 use std::fmt::{self, Display};
 use std::time::Duration;
 
-use crate::secret::{CommandFailure, output_of, single_line};
+use crate::command::{CommandFailure, output_of, single_line};
 
 const SECURITY_PROGRAM: &str = "/usr/bin/security";
 const SECURITY_ITEM_NOT_FOUND: i32 = 44;
@@ -200,13 +200,13 @@ impl SecurityTool {
 
     async fn read(&self, item: &KeychainItem) -> Result<String, KeychainFailure> {
         let output = self.run(item, Lookup::Password).await?;
-        single_line(output).map_err(|failure| match failure {
-            CommandFailure::Empty => KeychainFailure::Empty,
-            failure => KeychainFailure::Tool {
+        match single_line(output) {
+            Err(CommandFailure::Empty) => Ok(String::new()),
+            result => result.map_err(|failure| KeychainFailure::Tool {
                 program: self.program.clone(),
                 failure,
-            },
-        })
+            }),
+        }
     }
 
     async fn presence(&self, item: &KeychainItem) -> Presence {
@@ -473,10 +473,7 @@ if [ "$6" = -w ]; then printf '%s\n' "SECRET-$3/$5"; else printf 'keychain: "acc
             tool.presence(&item("broken", "a")).await,
             Presence::Unknown(_)
         ));
-        assert_eq!(
-            tool.read(&item("empty", "a")).await,
-            Err(KeychainFailure::Empty)
-        );
+        assert_eq!(tool.read(&item("empty", "a")).await, Ok(String::new()));
         assert!(matches!(
             tool.read(&item("many", "a")).await,
             Err(KeychainFailure::Tool {

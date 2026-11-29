@@ -6,6 +6,7 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, StatusCode};
 
 use crate::auth_server_store::AuthServerStore;
+use crate::command::within;
 use crate::discovery::{AuthServerMetadata, DiscoveryError, discover, validate};
 use crate::doctor::{self, Check, Status};
 use crate::error_chain::HttpError;
@@ -378,12 +379,10 @@ async fn keychain_presence(secret: Option<&SecretRef>, timeout: Duration) -> Opt
         return None;
     };
     Some(
-        tokio::time::timeout(timeout, OsKeychain.presence(item))
-            .await
-            .unwrap_or(Presence::Unknown(format!(
-                "no answer in {} seconds",
-                timeout.as_secs()
-            ))),
+        within(timeout, OsKeychain.presence(item), || {
+            Presence::Unknown(format!("no answer in {} seconds", timeout.as_secs()))
+        })
+        .await,
     )
 }
 

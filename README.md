@@ -1,11 +1,11 @@
 aurl-rust
 ====
 
-**curl for OAuth2.** It signs in and keeps the token for you, so people, scripts and AI agents call protected APIs as easily as any other.
+**aurl — token-aware HTTP CLI for scripts and AI agents.**
 
 ## Concept
 
-`aurl` is a `curl`-like command for APIs protected by OAuth2. It signs in, keeps and renews the token, and sends your request with it, so an AI agent or a script can call the API without ever being handed the token or waiting for a browser.
+`aurl` is an HTTP command for APIs protected by OAuth2. It signs in, keeps and renews the token, and sends your request with it, so an AI agent or a script can call the API without handling the token itself or waiting for a browser.
 
 ## Relationship to the original
 

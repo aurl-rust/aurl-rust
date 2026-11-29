@@ -1,7 +1,7 @@
-use log::{debug, warn};
+use log::{debug, info, warn};
 use reqwest::{Client, StatusCode};
 
-use crate::oauth2::{AccessTokenError, OAuth2Config, TokenCache};
+use crate::oauth2::{AccessToken, AccessTokenError, OAuth2Config, TokenCache};
 use crate::output::{Curl, Output, Type};
 use crate::request::AuthHeaderTemplate;
 use crate::request::error::RequestError;
@@ -40,28 +40,12 @@ impl Dispatcher {
         let fingerprint = oauth2.fingerprint();
         let mut attempts = 0u8;
         loop {
-            let (mut token, source) = match self.cache.load(&settings.profile, &fingerprint) {
-                Some(t) => (t, TokenSource::Cache),
-                None if !settings.auth.interactive && oauth2.signs_in_with_browser() => {
-                    return Err(RequestError::OAuth(AccessTokenError::InteractionRequired));
-                }
-                None => {
-                    let issued = oauth2
-                        .get_access_token(
-                            &self.clients.internal,
-                            spec.timeout,
-                            settings.auth.callback_port,
-                        )
-                        .await
-                        .map_err(RequestError::OAuth)?;
-                    (issued, TokenSource::Issued)
-                }
+            let (token, source) = match self.cache.load(&settings.profile, &fingerprint) {
+                Some(token) => (token, TokenSource::Cache),
+                None => self.renew(settings, oauth2, &fingerprint).await?,
             };
             debug!("Get Token: {}", token);
-
-            self.cache
-                .save(&settings.profile, &fingerprint, &mut token)
-                .unwrap_or_else(|err| warn!("can not save cache. {}", err));
+            let sent_token = token.access_token.clone();
 
             let mut req = self
                 .clients
@@ -90,7 +74,9 @@ impl Dispatcher {
                     attempts += 1;
                     let status = followed.response.status();
                     if should_refresh_token(status, attempts, followed.credentials_sent) {
-                        self.cache.remove(&settings.profile);
+                        let _lock = self.cache.lock(&settings.profile).await;
+                        self.cache
+                            .expire(&settings.profile, &fingerprint, &sent_token);
                         continue;
                     }
                     return Ok(Response::Dispatched {
@@ -100,6 +86,76 @@ impl Dispatcher {
                 }
             }
         }
+    }
+
+    async fn renew(
+        &self,
+        settings: &Settings,
+        oauth2: &OAuth2Config,
+        fingerprint: &str,
+    ) -> Result<(AccessToken, TokenSource), RequestError> {
+        if self
+            .cache
+            .refresh_token(&settings.profile, fingerprint)
+            .is_some()
+            && let Some(renewed) = self.refresh(settings, oauth2, fingerprint).await?
+        {
+            return Ok(renewed);
+        }
+        if !settings.auth.interactive && oauth2.signs_in_with_browser() {
+            return Err(RequestError::OAuth(AccessTokenError::InteractionRequired));
+        }
+        let mut issued = oauth2
+            .get_access_token(
+                &self.clients.internal,
+                settings.request.timeout,
+                settings.auth.callback_port,
+            )
+            .await
+            .map_err(RequestError::OAuth)?;
+        self.store(&settings.profile, fingerprint, &mut issued);
+        Ok((issued, TokenSource::Issued))
+    }
+
+    async fn refresh(
+        &self,
+        settings: &Settings,
+        oauth2: &OAuth2Config,
+        fingerprint: &str,
+    ) -> Result<Option<(AccessToken, TokenSource)>, RequestError> {
+        let profile = &settings.profile;
+        let _lock = self.cache.lock(profile).await;
+        if let Some(token) = self.cache.load(profile, fingerprint) {
+            return Ok(Some((token, TokenSource::Cache)));
+        }
+        let Some(refresh_token) = self.cache.refresh_token(profile, fingerprint) else {
+            return Ok(None);
+        };
+        let refreshed = oauth2
+            .refresh_access_token(
+                &self.clients.internal,
+                settings.request.timeout,
+                &refresh_token,
+            )
+            .await;
+        match refreshed {
+            Ok(mut token) => {
+                self.store(profile, fingerprint, &mut token);
+                Ok(Some((token, TokenSource::Issued)))
+            }
+            Err(e) if e.rejects_refresh_token() => {
+                info!("the refresh token was rejected: {}", e);
+                self.cache.remove(profile);
+                Ok(None)
+            }
+            Err(e) => Err(RequestError::OAuth(e)),
+        }
+    }
+
+    fn store(&self, profile: &str, fingerprint: &str, token: &mut AccessToken) {
+        self.cache
+            .save(profile, fingerprint, token)
+            .unwrap_or_else(|err| warn!("can not save cache. {}", err));
     }
 }
 
@@ -505,6 +561,331 @@ mod non_interactive {
             "{:?}",
             sent
         );
+    }
+}
+
+#[cfg(test)]
+mod refresh {
+    use super::*;
+    use crate::oauth2::{AccessTokenError, Grant};
+    use crate::options::Opts;
+    use crate::secret::SecretRef;
+    use crate::test_support::{ReceivedRequests, Reply, TempDir, bind, clients, serve_with};
+    use clap::Parser;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    fn token_json(access: &str, refresh: Option<&str>, expires_in: Option<u64>) -> String {
+        let mut token = serde_json::json!({ "access_token": access, "token_type": "bearer" });
+        if let Some(refresh) = refresh {
+            token["refresh_token"] = refresh.into();
+        }
+        if let Some(expires_in) = expires_in {
+            token["expires_in"] = expires_in.into();
+        }
+        token.to_string()
+    }
+
+    struct Setup {
+        base: String,
+        received: ReceivedRequests,
+        config: OAuth2Config,
+        dispatcher: Dispatcher,
+        dir: TempDir,
+    }
+
+    impl Setup {
+        fn new(name: &str, answer: impl Fn(&str) -> Reply + Send + 'static) -> Setup {
+            let (listener, base) = bind();
+            let received = serve_with(listener, answer);
+            let dir = TempDir::new(name);
+            let config = OAuth2Config {
+                grant: Grant::ClientCredentials,
+                token_endpoint: format!("{}/token", base),
+                client_id: "abc".to_string(),
+                client_secret: Some(SecretRef::Literal("s3cret".to_string())),
+                scopes: "read".to_string(),
+                default_content_type: None,
+                default_user_agent: None,
+                default_auth_header_template: None,
+                default_redirect: Default::default(),
+                allowed_hosts: None,
+            };
+            let dispatcher = Dispatcher {
+                clients: clients(),
+                cache: TokenCache::new(dir.path().to_path_buf()),
+            };
+            Setup {
+                base,
+                received,
+                config,
+                dispatcher,
+                dir,
+            }
+        }
+
+        fn with_browser_grant(mut self) -> Setup {
+            self.config.grant = Grant::AuthorizationCode {
+                auth_endpoint: format!("{}/authorize", self.base),
+                redirect: "http://127.0.0.1:0/callback".to_string(),
+            };
+            self
+        }
+
+        fn cache_expired(&self, refresh: &str) {
+            let mut token = serde_json::from_str(&format!(
+                r#"{{"access_token":"old","token_type":"bearer","refresh_token":"{}","expires_in":3600,"ttl":0}}"#,
+                refresh
+            ))
+            .unwrap();
+            self.dispatcher
+                .cache
+                .save("dev", &self.config.fingerprint(), &mut token)
+                .unwrap();
+        }
+
+        async fn send(&self) -> Result<Response, RequestError> {
+            let url = format!("{}/api", self.base);
+            let argv = ["aurl", "-p", "dev", "--non-interactive", &url];
+            let opts = Opts::try_parse_from(argv).unwrap();
+            let settings = Settings::resolve(opts, &self.config).unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.dispatcher.send(&settings, &self.config),
+            )
+            .await
+            .expect("must not wait for a sign-in")
+        }
+
+        fn token_bodies(&self) -> Vec<String> {
+            self.received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.starts_with("POST /token "))
+                .map(|r| r.split_once("\r\n\r\n").unwrap().1.to_string())
+                .collect()
+        }
+
+        fn api_tokens(&self) -> Vec<String> {
+            self.received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.starts_with("GET /api "))
+                .map(|r| {
+                    r.split_once("authorization: Bearer ")
+                        .and_then(|(_, rest)| rest.split_once("\r\n"))
+                        .unwrap()
+                        .0
+                        .to_string()
+                })
+                .collect()
+        }
+
+        fn cache_file(&self) -> Option<String> {
+            std::fs::read_to_string(self.dir.path().join("dev.json")).ok()
+        }
+    }
+
+    const REFRESH_R1: &str = "grant_type=refresh_token&refresh_token=r1";
+    const CLIENT_CREDENTIALS: &str = "grant_type=client_credentials&scope=read";
+
+    fn answer_with(token: String) -> impl Fn(&str) -> Reply + Send + 'static {
+        move |r| {
+            if r.starts_with("POST /token ") {
+                Reply::ok(&token)
+            } else {
+                Reply::ok("{}")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_is_renewed_with_the_refresh_token_without_a_sign_in() {
+        let setup = Setup::new(
+            "refresh-expired",
+            answer_with(token_json("new", None, Some(3600))),
+        )
+        .with_browser_grant();
+        setup.cache_expired("r1");
+
+        setup.send().await.unwrap();
+        setup.send().await.unwrap();
+
+        assert_eq!(setup.token_bodies(), [REFRESH_R1]);
+        assert_eq!(setup.api_tokens(), ["new", "new"]);
+        assert!(
+            setup
+                .cache_file()
+                .unwrap()
+                .contains(r#""refresh_token":"r1""#)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rotated_refresh_token_replaces_the_old_one() {
+        let count = AtomicUsize::new(2);
+        let setup = Setup::new("refresh-rotated", move |r| {
+            if r.starts_with("POST /token ") {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                Reply::ok(&token_json(
+                    &format!("a{}", n),
+                    Some(&format!("r{}", n)),
+                    Some(1),
+                ))
+            } else {
+                Reply::ok("{}")
+            }
+        });
+        setup.cache_expired("r1");
+
+        setup.send().await.unwrap();
+        setup.send().await.unwrap();
+
+        assert_eq!(
+            setup.token_bodies(),
+            [REFRESH_R1, "grant_type=refresh_token&refresh_token=r2"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_without_expires_in_keeps_its_refresh_token() {
+        let setup = Setup::new(
+            "refresh-no-expiry",
+            answer_with(token_json("new", Some("r1"), None)),
+        );
+
+        setup.send().await.unwrap();
+        setup.send().await.unwrap();
+
+        assert_eq!(setup.token_bodies(), [CLIENT_CREDENTIALS, REFRESH_R1]);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_refresh_token_falls_back_to_the_grant() {
+        for status in [400, 401, 403] {
+            let setup = Setup::new("refresh-rejected", move |r| match r {
+                r if r.contains("grant_type=refresh_token") => Reply::status(status),
+                r if r.starts_with("POST /token ") => {
+                    Reply::ok(&token_json("new", None, Some(3600)))
+                }
+                _ => Reply::ok("{}"),
+            });
+            setup.cache_expired("r1");
+
+            setup.send().await.unwrap();
+
+            assert_eq!(
+                setup.token_bodies(),
+                [REFRESH_R1, CLIENT_CREDENTIALS],
+                "{}",
+                status
+            );
+            assert_eq!(setup.api_tokens(), ["new"], "{}", status);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_refresh_token_is_dropped_and_a_browser_grant_asks_for_a_sign_in() {
+        let setup =
+            Setup::new("refresh-rejected-browser", |_| Reply::status(400)).with_browser_grant();
+        setup.cache_expired("r1");
+
+        let result = setup.send().await;
+
+        assert!(
+            matches!(
+                result,
+                Err(RequestError::OAuth(AccessTokenError::InteractionRequired))
+            ),
+            "{:?}",
+            result.err()
+        );
+        assert_eq!(setup.token_bodies(), [REFRESH_R1]);
+        assert_eq!(setup.cache_file(), None);
+    }
+
+    #[tokio::test]
+    async fn a_failure_that_is_not_a_rejection_keeps_the_refresh_token() {
+        for status in [408, 429, 500, 503] {
+            let setup = Setup::new("refresh-unavailable", move |_| Reply::status(status));
+            setup.cache_expired("r1");
+
+            let result = setup.send().await;
+
+            assert!(
+                matches!(
+                    result,
+                    Err(RequestError::OAuth(AccessTokenError::HttpError(_)))
+                ),
+                "{}: {:?}",
+                status,
+                result.err()
+            );
+            assert_eq!(setup.token_bodies(), [REFRESH_R1], "{}", status);
+            assert!(setup.cache_file().unwrap().contains("r1"), "{}", status);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_401_from_the_api_renews_with_the_refresh_token() {
+        let setup = Setup::new("refresh-after-401", |r| match r {
+            r if r.starts_with("POST /token ") => Reply::ok(&token_json("new", None, Some(3600))),
+            r if r.contains("Bearer cached") => Reply::status(401),
+            _ => Reply::ok("{}"),
+        })
+        .with_browser_grant();
+        let mut cached = serde_json::from_str(
+            r#"{"access_token":"cached","token_type":"bearer","refresh_token":"r1","expires_in":3600}"#,
+        )
+        .unwrap();
+        setup
+            .dispatcher
+            .cache
+            .save("dev", &setup.config.fingerprint(), &mut cached)
+            .unwrap();
+
+        setup.send().await.unwrap();
+
+        assert_eq!(setup.token_bodies(), [REFRESH_R1]);
+        assert_eq!(setup.api_tokens(), ["cached", "new"]);
+    }
+
+    #[tokio::test]
+    async fn requests_at_the_same_time_use_a_refresh_token_once() {
+        let setup = Setup::new("refresh-concurrent", |r| {
+            if r.starts_with("POST /token ") {
+                std::thread::sleep(Duration::from_millis(200));
+                Reply::ok(&token_json("new", Some("r2"), Some(3600)))
+            } else {
+                Reply::ok("{}")
+            }
+        });
+        setup.cache_expired("r1");
+
+        let (first, second) = tokio::join!(setup.send(), setup.send());
+
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(setup.token_bodies(), [REFRESH_R1]);
+        assert_eq!(setup.api_tokens(), ["new", "new"]);
+    }
+
+    #[tokio::test]
+    async fn a_cached_token_does_not_rewrite_the_cache() {
+        let setup = Setup::new(
+            "refresh-no-rewrite",
+            answer_with(token_json("new", None, Some(3600))),
+        );
+        setup.send().await.unwrap();
+        let file = setup.dir.path().join("dev.json");
+        let marked = format!("{} ", setup.cache_file().unwrap());
+        std::fs::write(&file, &marked).unwrap();
+
+        setup.send().await.unwrap();
+
+        assert_eq!(setup.cache_file(), Some(marked));
     }
 }
 

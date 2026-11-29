@@ -1,8 +1,8 @@
 use std::fmt::{Debug, Display};
 use std::fs;
-use std::fs::File;
-use std::io::{BufReader, ErrorKind};
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufReader, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use log::{debug, warn};
@@ -26,6 +26,20 @@ pub struct AccessToken {
     ttl: Option<u64>,
 }
 
+pub struct RefreshToken(String);
+
+impl RefreshToken {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Debug for RefreshToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RefreshToken(<redacted>)")
+    }
+}
+
 impl Debug for AccessToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Display::fmt(self, f)
@@ -43,6 +57,20 @@ impl Display for AccessToken {
 }
 
 impl AccessToken {
+    fn refresh_token(&self) -> Option<RefreshToken> {
+        self.refresh_token
+            .as_ref()
+            .filter(|token| !token.is_empty())
+            .map(|token| RefreshToken(token.clone()))
+    }
+
+    // RFC 6749 §6: 新しい refresh token が返らなければ、使ったものを引き続き使う
+    pub fn keep_refresh_token(&mut self, used: &RefreshToken) {
+        if self.refresh_token().is_none() {
+            self.refresh_token = Some(used.0.clone());
+        }
+    }
+
     fn is_valid_at(&self, now: u64) -> bool {
         self.ttl
             .is_some_and(|ttl| now.saturating_add(EXPIRY_LEEWAY_SECS) < ttl)
@@ -103,6 +131,47 @@ impl TokenCache {
         self.dir.join(format!("{}.json", profile))
     }
 
+    fn stored_for(&self, profile: &str, fingerprint: &str) -> Option<AccessToken> {
+        let file = File::open(self.file(profile)).ok()?;
+        serde_json::from_reader::<_, StoredToken>(BufReader::new(file))
+            .ok()
+            .filter(|stored| stored.fingerprint.as_deref() == Some(fingerprint))
+            .map(|stored| stored.token)
+    }
+
+    pub fn refresh_token(&self, profile: &str, fingerprint: &str) -> Option<RefreshToken> {
+        self.stored_for(profile, fingerprint)?.refresh_token()
+    }
+
+    pub fn expire(&self, profile: &str, fingerprint: &str, rejected: &str) {
+        let Some(mut token) = self.stored_for(profile, fingerprint) else {
+            return;
+        };
+        if token.access_token != rejected {
+            return;
+        }
+        if token.refresh_token().is_none() {
+            self.remove(profile);
+            return;
+        }
+        token.ttl = Some(0);
+        if let Err(e) = self.save(profile, fingerprint, &mut token) {
+            warn!("can not save cache. {}", e);
+            self.remove(profile);
+        }
+    }
+
+    pub async fn lock(&self, profile: &str) -> Option<File> {
+        let path = self.dir.join(format!("{}.lock", profile));
+        let locked = tokio::task::spawn_blocking(move || open_locked(&path))
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result);
+        locked
+            .inspect_err(|e| warn!("can not lock the token cache: {}", e))
+            .ok()
+    }
+
     pub fn load(&self, profile: &str, fingerprint: &str) -> Option<AccessToken> {
         let path = self.file(profile);
         let file = File::open(&path).ok()?;
@@ -134,14 +203,21 @@ impl TokenCache {
         token: &mut AccessToken,
     ) -> Result<(), CacheError> {
         if token.ttl.is_none() {
-            let Some(expires_in) = token.expires_in else {
-                warn!(
-                    "the token response has no expires_in. the token is not cached: {}",
+            match token.expires_in {
+                Some(expires_in) => token.ttl = Some(expires_at(now(), expires_in)),
+                None if token.refresh_token().is_some() => warn!(
+                    "the token response has no expires_in. only the refresh token is reused: {}",
                     profile
-                );
-                return Ok(());
-            };
-            token.ttl = Some(expires_at(now(), expires_in));
+                ),
+                None => {
+                    warn!(
+                        "the token response has no expires_in. the token is not cached: {}",
+                        profile
+                    );
+                    self.remove(profile);
+                    return Ok(());
+                }
+            }
         }
         let json = serde_json::to_string(&StoredTokenRef { fingerprint, token })
             .map_err(|e| CacheError::Io(e.to_string()))?;
@@ -154,6 +230,22 @@ impl TokenCache {
             _ => {}
         }
     }
+}
+
+fn open_locked(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 fn expires_at(now: u64, expires_in: u64) -> u64 {

@@ -195,7 +195,18 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 
 ### Token cache
 
-aurl keeps the access token of each profile and reuses it until 30 seconds before it expires; from then on it requests a new token. So a token whose `expires_in` is 30 seconds or less is used once and requested again for the next command. A token response without `expires_in` (it is optional in [RFC 6749 §5.1](https://datatracker.ietf.org/doc/html/rfc6749#section-5.1)) is used for that request but not cached, and aurl says so on stderr. `expires_in` may be a number or a numeric string (`"3600"`); a value that is not a whole number of seconds is an error. The token is reused only while the token endpoint, `client_id`, `username` (for the `password` grant), `grant_type` (aliases are treated as the same value) and `scopes` stay the same. The token endpoint counts as the one aurl really uses, so an explicit `auth_server_token_endpoint` and the same URL taken from the metadata are the same. If you change one of them, for example by running `aurl init --client-id ...` or `aurl init --auth-server ...` for a different server, aurl requests a new token. Changing the client secret, the redirect URL or the default headers does not. Token files made by earlier versions have no such mark and are ignored.
+aurl keeps the access token of each profile and reuses it until 30 seconds before it expires; from then on it gets a new token, with the refresh token when it has one. So a token whose `expires_in` is 30 seconds or less is used once and replaced for the next command. An access token without `expires_in` (it is optional in [RFC 6749 §5.1](https://datatracker.ietf.org/doc/html/rfc6749#section-5.1)) is used for that request but not reused, and aurl says so on stderr. `expires_in` may be a number or a numeric string (`"3600"`); a value that is not a whole number of seconds is an error. The token is reused only while the token endpoint, `client_id`, `username` (for the `password` grant), `grant_type` (aliases are treated as the same value) and `scopes` stay the same. The token endpoint counts as the one aurl really uses, so an explicit `auth_server_token_endpoint` and the same URL taken from the metadata are the same. If you change one of them, for example by running `aurl init --client-id ...` or `aurl init --auth-server ...` for a different server, aurl requests a new token. Changing the client secret, the redirect URL or the default headers does not. Token files made by earlier versions have no such mark and are ignored.
+
+#### Refresh tokens
+
+When the token response has a `refresh_token`, aurl stores it with the access token and uses it ([RFC 6749 §6](https://datatracker.ietf.org/doc/html/rfc6749#section-6)) when the access token has expired or the API answers 401. With `authorization_code` this renews the token without a browser, also with `--non-interactive`.
+
+- Many servers issue a refresh token only when you ask for it, often with the `offline_access` scope: add it to `scopes`.
+- When the server returns a new refresh token, aurl keeps the new one. Otherwise it keeps the one it has.
+- When the server rejects the refresh token (status 400, 401 or 403), aurl removes the cached token and requests a new one with the grant of the profile. With `authorization_code` and `--non-interactive` it exits with status 3 instead.
+- Other failures (a timeout, a connection error, 429, 5xx) are errors, and the refresh token is kept. If a server keeps failing for a dead token, delete the token file.
+- Commands that run at the same time wait for each other while refreshing, so a refresh token is not used twice. For this aurl keeps an empty `<profile>.lock` file next to the token file.
+- The refresh token is in the token file in plain text (readable only by you). It usually lives much longer than the access token.
 
 ### Secrets
 

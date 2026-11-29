@@ -7,7 +7,7 @@ use reqwest::{Client, RequestBuilder, Url};
 use super::AccessTokenError;
 use super::config::{Grant, OAuth2Config};
 use super::pkce::{CHALLENGE_METHOD, Pkce, random_state};
-use super::token::AccessToken;
+use super::token::{AccessToken, RefreshToken};
 use crate::authserver::{AuthCodeServer, Callback};
 use crate::secret::Secret;
 use crate::version;
@@ -19,10 +19,7 @@ impl OAuth2Config {
         timeout: Duration,
         callback_port: Option<u16>,
     ) -> Result<AccessToken, AccessTokenError> {
-        let client_secret = match &self.client_secret {
-            Some(reference) => Some(reference.resolve_from_env(timeout).await?),
-            None => None,
-        };
+        let client_secret = self.resolve_client_secret(timeout).await?;
         let client_secret = client_secret.as_ref();
         let req = match &self.grant {
             Grant::Password { username, password } => {
@@ -50,8 +47,33 @@ impl OAuth2Config {
             )?,
         };
 
-        let res = req.timeout(timeout).send().await?.error_for_status()?;
-        res.json().await.map_err(AccessTokenError::from)
+        receive_token(req, timeout).await
+    }
+
+    pub async fn refresh_access_token(
+        &self,
+        http: &Client,
+        timeout: Duration,
+        refresh_token: &RefreshToken,
+    ) -> Result<AccessToken, AccessTokenError> {
+        let client_secret = self.resolve_client_secret(timeout).await?;
+        let req = self.token_request(http, client_secret.as_ref()).form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.expose()),
+        ]);
+        let mut token = receive_token(req, timeout).await?;
+        token.keep_refresh_token(refresh_token);
+        Ok(token)
+    }
+
+    async fn resolve_client_secret(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<Secret>, AccessTokenError> {
+        match &self.client_secret {
+            Some(reference) => Ok(Some(reference.resolve_from_env(timeout).await?)),
+            None => Ok(None),
+        }
     }
 
     fn token_request(&self, http: &Client, client_secret: Option<&Secret>) -> RequestBuilder {
@@ -106,6 +128,14 @@ impl OAuth2Config {
                 ("code_verifier", pkce.verifier.as_str()),
             ]))
     }
+}
+
+async fn receive_token(
+    req: RequestBuilder,
+    timeout: Duration,
+) -> Result<AccessToken, AccessTokenError> {
+    let res = req.timeout(timeout).send().await?.error_for_status()?;
+    res.json().await.map_err(AccessTokenError::from)
 }
 
 fn authorization_url(

@@ -17,12 +17,12 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 pub struct TempDir(PathBuf);
 
 impl TempDir {
-    pub fn new(name: &str) -> TempDir {
+    pub fn new(label: &str) -> TempDir {
         let dir = std::env::temp_dir().join(format!(
             "aurl-test-{}-{}-{}",
             std::process::id(),
             NEXT_DIR.fetch_add(1, Ordering::Relaxed),
-            name
+            label
         ));
         let _ = fs::remove_dir_all(&dir);
         TempDir(dir)

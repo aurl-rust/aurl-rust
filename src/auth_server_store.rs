@@ -62,8 +62,8 @@ mod test {
     use super::*;
     use crate::test_support::TempDir;
 
-    fn temp_store(name: &str) -> (AuthServerStore, TempDir) {
-        let dir = TempDir::new(name);
+    fn temp_store(dir_label: &str) -> (AuthServerStore, TempDir) {
+        let dir = TempDir::new(dir_label);
         (AuthServerStore::new(dir.path().to_path_buf()), dir)
     }
 

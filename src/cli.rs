@@ -690,8 +690,8 @@ mod test {
     use crate::discovery::AuthServerMetadata;
     use crate::test_support::{TempDir, bind, client, serve};
 
-    fn temp_store(name: &str) -> (AuthServerStore, TempDir) {
-        let dir = TempDir::new(name);
+    fn temp_store(dir_label: &str) -> (AuthServerStore, TempDir) {
+        let dir = TempDir::new(dir_label);
         (AuthServerStore::new(dir.path().to_path_buf()), dir)
     }
 
@@ -841,8 +841,8 @@ mod test {
         routes
     }
 
-    fn profile_in(name: &str, base: &str, extra: Vec<Change>) -> (ConfigPaths, TempDir) {
-        let dir = TempDir::new(name);
+    fn profile_in(dir_label: &str, base: &str, extra: Vec<Change>) -> (ConfigPaths, TempDir) {
+        let dir = TempDir::new(dir_label);
         let paths = ConfigPaths::new(dir.path().join("config"), dir.path().join("state"));
         let mut changes = vec![
             Change::set(ProfileKey::AuthServer, base),
@@ -1474,13 +1474,13 @@ mod test {
     }
 
     async fn with_min_aurl_version(
-        name: &str,
+        dir_label: &str,
         required: &str,
     ) -> (Result<(), AppError>, Result<Outcome, AppError>, usize) {
         let (listener, base) = bind();
         let received = serve(listener, routes(&base, 200, true));
         let (paths, _dir) = profile_in(
-            name,
+            dir_label,
             &base,
             vec![Change::set(ProfileKey::MinAurlVersion, required)],
         );

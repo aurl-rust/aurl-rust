@@ -492,8 +492,8 @@ mod test {
     }
 
     impl TempStore {
-        fn new(name: &str) -> TempStore {
-            let dir = TempDir::new(name);
+        fn new(dir_label: &str) -> TempStore {
+            let dir = TempDir::new(dir_label);
             TempStore {
                 store: ProfileStore::new(dir.path().join("profiles")),
                 dir,

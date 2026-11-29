@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use log::{info, warn};
-use reqwest::header::USER_AGENT;
+use reqwest::header::{ACCEPT, USER_AGENT};
 use reqwest::{Client, RequestBuilder, Url};
 
 use super::AccessTokenError;
@@ -83,6 +83,7 @@ impl OAuth2Config {
 
     fn token_request(&self, http: &Client, client_secret: Option<&Secret>) -> RequestBuilder {
         http.post(&self.token_endpoint)
+            .header(ACCEPT, "application/json")
             .basic_auth(&self.client_id, client_secret.map(Secret::expose))
             .header(
                 USER_AGENT,
@@ -140,7 +141,27 @@ async fn receive_token(
     timeout: Duration,
 ) -> Result<AccessToken, AccessTokenError> {
     let res = req.timeout(timeout).send().await?.error_for_status()?;
-    res.json().await.map_err(AccessTokenError::from)
+    let body = res.text().await?;
+    if let Some(message) = error_in_success(&body) {
+        return Err(AccessTokenError::AuthorizationFailed(message));
+    }
+    serde_json::from_str(&body).map_err(|e| {
+        AccessTokenError::AuthorizationFailed(format!("the token response is not valid: {}", e))
+    })
+}
+
+pub(super) fn error_in_success(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if value.get("access_token").is_some() {
+        return None;
+    }
+    let code = value.get("error")?.as_str()?;
+    Some(
+        match value.get("error_description").and_then(|d| d.as_str()) {
+            Some(description) => format!("{}: {}", code, description),
+            None => code.to_string(),
+        },
+    )
 }
 
 fn authorization_url(
@@ -280,6 +301,57 @@ mod test {
                 .get_access_token(&client(), TIMEOUT, None)
                 .await
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn an_error_in_a_successful_response_is_found_only_without_a_token() {
+        assert_eq!(
+            error_in_success(r#"{"error":"bad_verification_code","error_description":"expired"}"#),
+            Some("bad_verification_code: expired".to_string())
+        );
+        assert_eq!(
+            error_in_success(r#"{"error":"access_denied"}"#),
+            Some("access_denied".to_string())
+        );
+        assert_eq!(error_in_success(TOKEN), None);
+        assert_eq!(error_in_success("not json"), None);
+    }
+
+    #[tokio::test]
+    async fn the_token_request_asks_for_json() {
+        let (listener, base) = bind();
+        let received = serve(listener, vec![("/token".into(), 200, TOKEN.into())]);
+        client_credentials(&format!("{}/token", base), None)
+            .get_access_token(&client(), TIMEOUT, None)
+            .await
+            .unwrap();
+        assert!(
+            received.lock().unwrap()[0].contains("accept: application/json"),
+            "{}",
+            received.lock().unwrap()[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_200_response_that_carries_an_error_is_an_authorization_failure() {
+        let (listener, base) = bind();
+        serve(
+            listener,
+            vec![(
+                "/token".into(),
+                200,
+                r#"{"error":"bad_credentials"}"#.into(),
+            )],
+        );
+        let error = client_credentials(&format!("{}/token", base), None)
+            .get_access_token(&client(), TIMEOUT, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, AccessTokenError::AuthorizationFailed(m) if m == "bad_credentials"),
+            "{}",
+            error
         );
     }
 

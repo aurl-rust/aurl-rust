@@ -4,7 +4,7 @@ This file provides guidance for Claude Code when working on the aurl-rust reposi
 
 ## Project Overview
 
-**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Device Code (RFC 8628), Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` (or `--preset auth0|entra|okta|keycloak|google` with `--domain` / `--tenant` / `--realm`) creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery). `aurl login` / `logout` / `status` manage the cached token apart from requests. `aurl profile list` / `show` / `validate` / `doctor` inspect profiles (secrets are never printed; `doctor` runs every check and exits 1 if one fails).
+**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Device Code (RFC 8628), Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` (or `--preset auth0|entra|okta|keycloak|google|github` with `--domain` / `--tenant` / `--realm`) creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery). `aurl login` / `logout` / `status` manage the cached token apart from requests. `aurl profile list` / `show` / `validate` / `doctor` inspect profiles (secrets are never printed; `doctor` runs every check and exits 1 if one fails).
 
 ## Build and Test Commands
 
@@ -71,7 +71,7 @@ src/
 ├── auth_server_store.rs  # Metadata cache in the state dir, keyed by sha256 of the auth server URL
 ├── registration.rs  # Dynamic Client Registration (RFC 7591): `RegistrationRequest` (pure body) and `register`; standalone like `discovery.rs`. Used by `aurl init --register`, which registers only after a dry `plan` succeeded, refuses a profile that already has a client_id, and never stores `registration_access_token`
 ├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery, registration and the writes
-├── preset.rs         # `Preset` (auth0, entra, okta, keycloak, google) builds the auth server URL for `aurl init --preset`; pure. GitHub has no discovery and is not a preset yet
+├── preset.rs         # `Preset` (auth0, entra, okta, keycloak, google, github) gives the auth server URL for `aurl init --preset`, or for GitHub (no discovery) fixed endpoints that `init` writes into the profile (no `auth_server`, no metadata cache); pure. The GitHub endpoints are not checked against the live service
 ├── profile_view.rs   # Output of `aurl profile list` / `show` / `validate` (pure; literal secrets are `<redacted>`, `cmd` shows only the program)
 ├── doctor.rs         # `aurl profile doctor`: `Check` / `Status`, the pure checks (grant and PKCE support, secret availability, cached token) and the report; the I/O checks are in `cli::doctor_checks`
 ├── session.rs        # `Session`: what `login` / `status` show about a cached token, and when a person must sign in

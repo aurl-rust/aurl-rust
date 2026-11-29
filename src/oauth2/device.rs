@@ -2,12 +2,13 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use log::info;
-use reqwest::header::USER_AGENT;
+use reqwest::header::{ACCEPT, USER_AGENT};
 use reqwest::{Client, RequestBuilder, Response};
 use serde::Deserialize;
 
 use super::AccessTokenError;
 use super::config::OAuth2Config;
+use super::grant::error_in_success;
 use super::token::AccessToken;
 use crate::secret::Secret;
 use crate::version;
@@ -140,7 +141,7 @@ impl OAuth2Config {
         url: &str,
         client_secret: Option<&Secret>,
     ) -> RequestBuilder {
-        let request = http.post(url).header(
+        let request = http.post(url).header(ACCEPT, "application/json").header(
             USER_AGENT,
             self.default_user_agent
                 .clone()
@@ -165,10 +166,13 @@ impl OAuth2Config {
 }
 
 async fn read_poll(response: Response) -> Result<Result<AccessToken, PollError>, AccessTokenError> {
-    if response.status().is_success() {
-        return Ok(Ok(response.json().await?));
-    }
+    let success = response.status().is_success();
     let body = response.text().await?;
+    if success && error_in_success(&body).is_none() {
+        return serde_json::from_str(&body).map(Ok).map_err(|e| {
+            AccessTokenError::AuthorizationFailed(format!("the token response is not valid: {}", e))
+        });
+    }
     Ok(Err(classify_error(&body)))
 }
 
@@ -267,6 +271,28 @@ mod test {
             "{}",
             requests[1]
         );
+    }
+
+    #[tokio::test]
+    async fn a_pending_answer_with_status_200_keeps_polling() {
+        let (listener, base) = bind();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&polls);
+        serve_with(listener, move |request| {
+            if request.contains("/device") {
+                Reply::ok(DEVICE)
+            } else if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                Reply::ok(r#"{"error":"authorization_pending"}"#)
+            } else {
+                Reply::ok(TOKEN)
+            }
+        });
+        let token = config(&base, false)
+            .get_access_token(&client(), Duration::from_secs(5), None)
+            .await
+            .unwrap();
+        assert_eq!(token.access_token, "tok");
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

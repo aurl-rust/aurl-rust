@@ -51,7 +51,7 @@ pub enum Presence {
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeychainFailure {
     NotFound,
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg(not(windows))]
     Unsupported,
     Empty,
     TimedOut(Duration),
@@ -59,7 +59,7 @@ pub enum KeychainFailure {
         program: String,
         failure: CommandFailure,
     },
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(windows)]
     Platform(&'static str),
 }
 
@@ -67,6 +67,7 @@ impl Display for KeychainFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             KeychainFailure::NotFound => write!(f, "was not found"),
+            #[cfg(not(windows))]
             KeychainFailure::Unsupported => write!(
                 f,
                 "can not be read: `keychain` works only on macOS and Windows; use `cmd` with `secret-tool` or `pass`"
@@ -80,6 +81,7 @@ impl Display for KeychainFailure {
             KeychainFailure::Tool { program, failure } => {
                 write!(f, "can not be read: the command `{}` {}", program, failure)
             }
+            #[cfg(windows)]
             KeychainFailure::Platform(reason) => write!(f, "can not be read: {}", reason),
         }
     }

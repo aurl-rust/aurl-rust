@@ -149,9 +149,15 @@ pub struct InitOpts {
     /// Profile name to create or update
     #[arg(short, long, default_value = "default")]
     pub profile: String,
-    /// OAuth2 client id (required when the profile is new)
+    /// OAuth2 client id (required when the profile is new, unless --register is used)
     #[arg(long)]
     pub client_id: Option<String>,
+    /// Register a new client at the server (RFC 7591) and write the issued client_id (and client_secret) to the profile
+    #[arg(
+        long,
+        conflicts_with_all = ["client_id", "client_secret_env", "client_secret_stdin"]
+    )]
+    pub register: bool,
     /// Grant type: authorization_code, client_credentials, password or device_code (for machines that can not open a browser). Default: authorization_code when the server supports it with PKCE
     #[arg(long)]
     pub grant: Option<String>,

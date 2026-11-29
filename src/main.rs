@@ -22,6 +22,7 @@ mod preset;
 mod profile;
 mod profile_view;
 mod redact;
+mod registration;
 mod report;
 mod request;
 mod secret;

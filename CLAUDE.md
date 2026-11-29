@@ -69,7 +69,8 @@ src/
 ├── secret.rs         # `SecretRef` (literal, `{ env = "NAME" }` or `{ cmd = [...] }`) and the redacting `Secret`; resolved only when a token is requested
 ├── discovery.rs      # RFC 8414 / OIDC metadata: candidate URLs, fetch, validation. Standalone (no oauth2/profile dependency) so MCP authorization checks can reuse it
 ├── auth_server_store.rs  # Metadata cache in the state dir, keyed by sha256 of the auth server URL
-├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery and the writes
+├── registration.rs  # Dynamic Client Registration (RFC 7591): `RegistrationRequest` (pure body) and `register`; standalone like `discovery.rs`. Used by `aurl init --register`, which registers only after a dry `plan` succeeded, refuses a profile that already has a client_id, and never stores `registration_access_token`
+├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery, registration and the writes
 ├── preset.rs         # `Preset` (auth0, entra, okta, keycloak, google) builds the auth server URL for `aurl init --preset`; pure. GitHub has no discovery and is not a preset yet
 ├── profile_view.rs   # Output of `aurl profile list` / `show` / `validate` (pure; literal secrets are `<redacted>`, `cmd` shows only the program)
 ├── doctor.rs         # `aurl profile doctor`: `Check` / `Status`, the pure checks (grant and PKCE support, secret availability, cached token) and the report; the I/O checks are in `cli::doctor_checks`

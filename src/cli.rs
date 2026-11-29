@@ -1,6 +1,7 @@
 use std::fmt::Display;
 use std::time::{Duration, Instant};
 
+use clap::Parser;
 use log::{debug, warn};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, StatusCode};
@@ -11,12 +12,14 @@ use crate::doctor::{self, Check, Status};
 use crate::error_chain::HttpError;
 use crate::exec::{self, ExecError};
 use crate::init::{InitError, Stores, read_secret_from_stdin};
+use crate::mcp::{self, McpError, RequestCall};
 use crate::oauth2::{
     AccessTokenError, CacheError, ConfigError, Endpoints, GrantType, OAuth2Config, TokenCache,
     needs_discovery,
 };
 use crate::options::{
-    Command, ExecOpts, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileOpts, SkillOpts, StatusOpts,
+    Command, ExecOpts, InitOpts, LoginOpts, LogoutOpts, McpOpts, Opts, ProfileOpts, SkillOpts,
+    StatusOpts,
 };
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
@@ -27,8 +30,8 @@ use crate::request::{
 };
 use crate::session::Session;
 use crate::settings::{
-    ExecSettings, InitSettings, LoginSettings, LogoutSettings, ProfileSettings, ProfileTask,
-    Settings, SettingsError, SkillSettings, SkillTask, StatusSettings,
+    ExecSettings, InitSettings, LoginSettings, LogoutSettings, McpSettings, ProfileSettings,
+    ProfileTask, Settings, SettingsError, SkillSettings, SkillTask, StatusSettings,
 };
 use crate::skill::{self, Roots, SkillError};
 use crate::version;
@@ -41,6 +44,7 @@ pub enum AppError {
     Init(InitError),
     Skill(SkillError),
     Exec(ExecError),
+    Mcp(McpError),
     Discovery(DiscoveryError),
     InvalidOption(SettingsError),
     TokenCache(CacheError),
@@ -56,6 +60,7 @@ impl Display for AppError {
             AppError::Init(e) => write!(f, "{}", e),
             AppError::Skill(e) => write!(f, "{}", e),
             AppError::Exec(e) => write!(f, "{}", e),
+            AppError::Mcp(e) => write!(f, "{}", e),
             AppError::Discovery(e) => write!(f, "{}", e),
             AppError::InvalidOption(e) => write!(f, "Invalid option: {}", e),
             AppError::TokenCache(e) => write!(f, "{}", e),
@@ -131,6 +136,7 @@ pub async fn execute(command: Command) -> Result<Outcome, AppError> {
         Command::Profile(opts) => execute_profile(opts).await,
         Command::Skill(opts) => execute_skill(opts),
         Command::Exec(opts) => execute_exec(opts).await,
+        Command::Mcp(opts) => execute_mcp(opts).await,
     }
 }
 
@@ -252,6 +258,87 @@ async fn execute_status(opts: StatusOpts) -> Result<Outcome, AppError> {
         sign_in_needed: session.sign_in_needed(),
         ..Outcome::completed(render(&session, settings.format))
     })
+}
+
+struct CliBackend {
+    paths: ConfigPaths,
+    clients: Clients,
+    timeout_secs: u64,
+}
+
+impl mcp::Backend for CliBackend {
+    async fn request(&self, call: RequestCall) -> Result<mcp::Reply, String> {
+        let opts = Opts::try_parse_from(call.argv(self.timeout_secs))
+            .map_err(|_| "the request arguments are not valid".to_string())?;
+        let (_, sent) = dispatch(opts, &self.paths, self.clients.clone(), true)
+            .await
+            .map_err(|e| report::error(&e))?;
+        let Response::Dispatched {
+            response: mut res,
+            token,
+        } = sent
+        else {
+            return Err("no response".to_string());
+        };
+        let status = res.status().as_u16();
+        let headers = mcp::redacted_headers(res.headers());
+        let mut body = Vec::new();
+        let mut truncated = false;
+        while let Some(chunk) = res
+            .chunk()
+            .await
+            .map_err(|e| report::error(&AppError::RequestError(e.into())))?
+        {
+            let room = mcp::MAX_BODY_BYTES - body.len();
+            if chunk.len() > room {
+                body.extend_from_slice(&chunk[..room]);
+                truncated = true;
+                break;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(mcp::Reply {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&body).into_owned(),
+            truncated,
+            token: token.as_str(),
+        })
+    }
+}
+
+async fn execute_mcp(opts: McpOpts) -> Result<Outcome, AppError> {
+    debug!("{:?}", opts);
+    let settings = McpSettings::resolve(opts).map_err(AppError::InvalidOption)?;
+    let paths = ConfigPaths::from_env().map_err(AppError::Paths)?;
+    let profiles = ProfileStore::new(paths.profiles_dir());
+    for name in &settings.profiles {
+        let data = profiles.require(name).map_err(AppError::Profile)?;
+        if data.allowed_hosts.is_none() {
+            return Err(AppError::Mcp(McpError::UnrestrictedProfile(name.clone())));
+        }
+    }
+    let backend = CliBackend {
+        paths,
+        clients: Clients {
+            internal: build_client(internal_client_builder())?,
+            api: build_client(api_client_builder())?,
+        },
+        timeout_secs: settings.timeout_secs,
+    };
+    let server = mcp::Server {
+        profiles: settings.profiles,
+        read_only: settings.read_only,
+    };
+    server
+        .serve(
+            tokio::io::BufReader::new(tokio::io::stdin()),
+            tokio::io::stdout(),
+            &backend,
+        )
+        .await
+        .map_err(AppError::Mcp)?;
+    Ok(Outcome::completed(String::new()))
 }
 
 async fn execute_exec(opts: ExecOpts) -> Result<Outcome, AppError> {
@@ -620,11 +707,12 @@ async fn execute_request(opts: Opts) -> Result<Outcome, AppError> {
     run_request(opts, &paths, clients).await
 }
 
-async fn run_request(
+async fn dispatch(
     opts: Opts,
     paths: &ConfigPaths,
     clients: Clients,
-) -> Result<Outcome, AppError> {
+    require_allowed_hosts: bool,
+) -> Result<(Settings, Response), AppError> {
     debug!("{:?}", opts);
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let timeout = Duration::from_secs(opts.timeout);
@@ -640,6 +728,11 @@ async fn run_request(
         timeout,
     )
     .await?;
+    if require_allowed_hosts && data.allowed_hosts.is_none() {
+        return Err(AppError::Mcp(McpError::UnrestrictedProfile(
+            opts.profile.clone(),
+        )));
+    }
     let settings = Settings::resolve(opts, &config).map_err(AppError::InvalidOption)?;
     let cache = TokenCache::new(paths.token_dir());
     let dispatcher = Dispatcher { clients, cache };
@@ -650,7 +743,6 @@ async fn run_request(
         timeout,
     };
 
-    let started = Instant::now();
     let sent = refreshing_stale_endpoint(
         &dispatcher.clients.internal,
         &config,
@@ -659,6 +751,16 @@ async fn run_request(
     )
     .await
     .map_err(AppError::RequestError)?;
+    Ok((settings, sent))
+}
+
+async fn run_request(
+    opts: Opts,
+    paths: &ConfigPaths,
+    clients: Clients,
+) -> Result<Outcome, AppError> {
+    let started = Instant::now();
+    let (settings, sent) = dispatch(opts, paths, clients, false).await?;
     match sent {
         Response::Dispatched {
             response: res,

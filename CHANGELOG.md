@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `aurl skill install --agent claude,cursor`, `print` and `path`, and a Claude Code plugin (`/plugin marketplace add aurl-rust/aurl-rust`): a skill that tells AI agents how to use aurl and what they must never read
 - `client_secret` and `password` can be references: `{ env = "NAME" }`, or the output of a command, `{ cmd = ["program", "argument"] }`
 - `aurl exec <profile> -- <command>` runs a command with the access token in `AURL_ACCESS_TOKEN` (or `--env NAME`) and exits with its status; it refuses a profile that sets `allowed_hosts`
+- `aurl mcp serve --profile <name>` serves a `request` tool over the Model Context Protocol, so that an agent sends authenticated requests without seeing a token. It serves only profiles that set `allowed_hosts`, never opens a browser, hides sensitive response headers, cuts the body at 256 KiB, and can be limited to `GET`/`HEAD`/`OPTIONS` with `--read-only`
 - `--redact` hides the token, credential-like headers, query values and the body in the curl command of `--output curl`
 - `--json` (one JSON object on stdout for the result or the error, with `error.code` and `error.next`) and `--non-interactive` (never open a browser; exit with status 3 when a person must sign in)
 

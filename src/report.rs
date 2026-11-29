@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::cli::AppError;
 use crate::exec::ExecError;
+use crate::mcp::McpError;
 use crate::oauth2::{AccessTokenError, TokenState};
 use crate::request::{RequestError, TokenSource};
 use crate::session::Session;
@@ -83,6 +84,8 @@ fn code(e: &AppError) -> &'static str {
         AppError::Skill(_) => "skill",
         AppError::Exec(ExecError::RestrictedProfile(_)) => "host_not_allowed",
         AppError::Exec(ExecError::Spawn { .. }) => "exec_failed",
+        AppError::Mcp(McpError::UnrestrictedProfile(_)) => "host_not_allowed",
+        AppError::Mcp(McpError::Io(_)) => "mcp",
         AppError::Discovery(_) => "discovery_failed",
         AppError::InvalidOption(_) => "invalid_option",
         AppError::TokenCache(_) => "token_cache",

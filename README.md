@@ -140,6 +140,20 @@ $ aurl exec dev --env GITHUB_TOKEN -- gh api /user
 
 aurl can not limit where a command it starts sends the token, so **`aurl exec` refuses a profile that sets `allowed_hosts`**. Send the request with aurl itself in that case. The token is in the environment of the command (and of the processes it starts) while it runs.
 
+### MCP server: `aurl mcp serve`
+
+An agent can send authenticated requests without ever seeing a token or a secret. `aurl mcp serve` speaks the [Model Context Protocol](https://modelcontextprotocol.io/) on stdin and stdout and offers one tool, `request` (profile, method, url, headers, body).
+
+```
+$ claude mcp add aurl -- aurl mcp serve --profile dev --read-only
+```
+
+- Only the profiles you name with `--profile` are served, and **only profiles that set `allowed_hosts`**: a prompt injected into the agent can not make aurl send the token to another host. A profile without `allowed_hosts` makes the command exit with status `1` before it starts.
+- A request never opens a browser. When a person must sign in, the tool answers with an error that says to run `aurl login <profile>`.
+- `--read-only` allows only `GET`, `HEAD` and `OPTIONS`.
+- Sensitive response headers (`Set-Cookie`, ...) are hidden, and the body is cut at 256 KiB (`truncated: true`). The token is never in a result.
+- Logs go to stderr; stdout carries only the protocol.
+
 ### Redirects
 
 By default aurl follows up to 5 redirects of your request within the same origin (scheme, host and port). Choose another policy with `--follow-redirects`, or with `redirect_policy` in the profile.

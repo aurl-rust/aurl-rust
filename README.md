@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/horizontal-dark.svg">
+    <img src="docs/logo/horizontal.svg" alt="aurl" width="280">
+  </picture>
+</p>
+
 aurl-rust
 ====
 

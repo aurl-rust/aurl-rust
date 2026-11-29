@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-29
+
 - Add `aurl --version` (and `-V`), which prints `aurl <version>`
 
 ## [1.0.0] - 2026-11-29

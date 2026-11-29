@@ -1,6 +1,6 @@
 [package]
 name = "aurl-rust"
-version = "1.0.0"
+version = "1.0.1"
 authors = ["Sasaki Kazuhiro <sasaki.kazuhiro@classmethod.jp>"]
 edition = "2024"
 rust-version = "1.89"

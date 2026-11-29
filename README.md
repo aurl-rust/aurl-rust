@@ -3,7 +3,21 @@ aurl-rust
 
 ## Description
 
-*aurl-rust* is yet another implementation of [aurl](https://github.com/classmethod/aurl)
+*aurl-rust* is yet another implementation of [aurl](https://github.com/classmethod/aurl): an HTTP client for APIs protected by OAuth2, made so that a person signs in once and then people, scripts and AI agents can call the API safely.
+
+aurl signs in with the grant of a profile (Authorization Code with PKCE, Device Code, Client Credentials, Password), caches and refreshes the access token, and sends your request with it. Where `curl` needs a token you fetched by hand, aurl does that for you, and it is built to be run by something that is not a person:
+
+|you need|aurl gives you|
+|--------|--------------|
+|an agent or a script that must never wait for a browser|`--non-interactive`: it never opens a browser or waits, and exits with status `3` when a person must sign in. `22` means HTTP 400 or above, as in `curl --fail`|
+|one sign-in for many runs|a token cache with refresh tokens; parallel runs wait for each other, so a rotated refresh token is not used twice|
+|secrets that stay out of files, logs and chat|`client_secret = { env = ... }` or `{ cmd = [...] }` (a password manager), read only when a token is requested; logs and errors hide credentials; `--output curl --redact` for a command you can share|
+|a token that goes only where you say|`allowed_hosts` in the profile; credentials are dropped when a redirect leaves the origin|
+|a tool that reads the token from the environment|`aurl exec`, with the limits described [below](#run-a-command-with-the-token-aurl-exec)|
+|an agent that knows all this|an agent skill (`SKILL.md`) for Claude Code and Cursor: what to run, what never to read, and what to do for each exit status|
+|a profile without writing TOML|`aurl init` reads the server's metadata, and has presets for Auth0, Entra ID, Okta, Keycloak and Google|
+
+More setups (service accounts, device code, Entra, password managers, an agent workflow) are in [docs/recipes.md](docs/recipes.md).
 
 ## Install
 
@@ -40,9 +54,26 @@ The command is `aurl`.
 
 > **Breaking change.** Up to 0.1.3 the command was `aurl-rust`: update your scripts and aliases. If you installed it with `cargo install`, run `cargo uninstall aurl-rust` before installing again, otherwise the old command stays. The releases up to 0.1.3 contain the old name. The Go [aurl](https://github.com/classmethod/aurl) also installs an `aurl` command; if you have both, the one that comes first in `PATH` runs.
 
+## Quick start
+
+Three commands: create a profile, sign in as a person, then let the agent call the API.
+
+```
+$ aurl init --auth-server https://idp.example.com/realms/foo --client-id my-client -p dev
+$ aurl login dev                                                  # a person: opens the browser once
+$ aurl skill install --agent claude,cursor                        # tells the agent how to use aurl
+$ aurl -p dev --non-interactive --json https://api.example.com/me # the agent (or a script), as often as it likes
+```
+
+- For an API that can be reached without a person (a service account), use `--grant client_credentials` and `--client-secret-env NAME`. There is nothing to sign in to, so skip `aurl login`.
+- For a machine with no browser, use `--grant device_code`.
+- If the last command exits with `3`, a person must run `aurl login dev` again.
+- Add `allowed_hosts = ["api.example.com"]` to the profile so the token can go to that host only ([Allowed hosts](#allowed-hosts)).
+- Check the profile with `aurl profile doctor dev`.
+
 ## Agent skill
 
-A skill (`SKILL.md`) tells AI agents how to call OAuth2-protected APIs with aurl, and what they must never read or print (the profile directory and the token cache).
+A skill (`SKILL.md`) tells AI agents how to call OAuth2-protected APIs with aurl, and what they must never read or print (the profile directory and the token cache). It also says what to do for each exit status (`3`: ask the person to run `aurl login`; `1` and `22`: read the error, do not retry in a loop) and to use `aurl` rather than `aurl exec`.
 
 Claude Code, as a plugin:
 
@@ -237,7 +268,7 @@ $ chmod 600 ~/.config/aurl/profiles/dev.toml
 
 > **Breaking change.** The old `~/.aurl/profiles` (INI) and `~/.aurl/token/` are no longer read, and nothing is migrated. Create the profiles again with `aurl init`, or write them in the new format below. Once you no longer need them, delete `~/.aurl/`: it still holds your old client secrets and access tokens in plain text.
 
-## Quick start: `aurl init`
+## Create a profile: `aurl init`
 
 ```
 $ aurl init --auth-server https://idp.example.com/realms/foo --client-id my-client -p dev

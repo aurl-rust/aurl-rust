@@ -310,6 +310,15 @@ mod test {
     }
 
     #[test]
+    fn the_skill_says_what_to_do_for_every_exit_status() {
+        for row in ["| `0` |", "| `1` |", "| `2` |", "| `3` |", "| `22` |"] {
+            assert!(SKILL.contains(row), "{}", row);
+        }
+        assert!(SKILL.contains("aurl login <profile>"));
+        assert!(SKILL.contains("aurl exec"));
+    }
+
+    #[test]
     fn every_command_the_skill_names_exists() {
         for command in [
             "aurl init",

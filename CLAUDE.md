@@ -106,6 +106,8 @@ src/
         └── timeout.rs         # Request timeout
 ```
 
+`docs/recipes.md` holds setups per authorization server, grant and agent workflow; keep its commands and TOML in line with `aurl init --help` and the profile table of the README.
+
 `tests/log_redaction.rs` runs the built binary against a local mock server and fails if a `SECRET-` value reaches the logs or an error message.
 
 **Key design patterns:**

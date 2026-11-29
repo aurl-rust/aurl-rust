@@ -2,7 +2,7 @@ use std::fmt::{self, Debug, Formatter};
 
 use crate::output::Type;
 use crate::redact::{ByteCount, redact_argument, redact_url_str};
-use clap::{Args, Parser, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use reqwest::Method;
 
 #[derive(Parser)]
@@ -221,6 +221,47 @@ pub struct StatusOpts {
     pub verbose: bool,
 }
 
+#[derive(Parser, Debug)]
+#[command(
+    name = "aurl profile",
+    about = "List, show and validate profiles",
+    arg_required_else_help = true
+)]
+pub struct ProfileOpts {
+    #[command(subcommand)]
+    pub action: ProfileAction,
+    /// Print the result (and any error) as one JSON object on stdout
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Print debug logs (to stderr)
+    #[arg(short, long, global = true)]
+    pub verbose: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProfileAction {
+    /// List the profile names
+    List,
+    /// Show a profile (secrets are hidden)
+    Show(ProfileArgs),
+    /// Check a profile, the server's support for its grant, secrets, reachability of the token endpoint and the cached token
+    Doctor {
+        #[command(flatten)]
+        target: ProfileArgs,
+        /// Timeout in seconds for fetching the metadata and reaching the token endpoint
+        #[arg(long, default_value = "30")]
+        timeout: u64,
+    },
+    /// Check that a profile is complete and its endpoints are known
+    Validate {
+        #[command(flatten)]
+        target: ProfileArgs,
+        /// Timeout in seconds for fetching the metadata, when it is not cached
+        #[arg(long, default_value = "30")]
+        timeout: u64,
+    },
+}
+
 #[derive(Debug)]
 pub enum Command {
     Request(Opts),
@@ -228,6 +269,7 @@ pub enum Command {
     Login(LoginOpts),
     Logout(LogoutOpts),
     Status(StatusOpts),
+    Profile(ProfileOpts),
 }
 
 impl Command {
@@ -238,6 +280,7 @@ impl Command {
             Command::Login(opts) => opts.verbose,
             Command::Logout(opts) => opts.verbose,
             Command::Status(opts) => opts.verbose,
+            Command::Profile(opts) => opts.verbose,
         }
     }
 
@@ -248,6 +291,7 @@ impl Command {
             Command::Login(opts) => opts.json,
             Command::Logout(opts) => opts.json,
             Command::Status(opts) => opts.json,
+            Command::Profile(opts) => opts.json,
         }
     }
 }
@@ -265,6 +309,7 @@ fn try_parse_command(args: Vec<String>) -> Result<Command, clap::Error> {
         Some("login") => subcommand(args).map(Command::Login),
         Some("logout") => subcommand(args).map(Command::Logout),
         Some("status") => subcommand(args).map(Command::Status),
+        Some("profile") => subcommand(args).map(Command::Profile),
         _ => Opts::try_parse_from(args).map(Command::Request),
     }
 }
@@ -363,6 +408,21 @@ mod test {
 
     fn command(args: &[&str]) -> Result<Command, clap::Error> {
         try_parse_command(args.iter().map(|a| a.to_string()).collect())
+    }
+
+    #[test]
+    fn profile_actions_are_parsed_with_global_flags() {
+        let Ok(Command::Profile(opts)) = command(&["aurl", "profile", "show", "dev", "--json"])
+        else {
+            panic!("expected a profile command");
+        };
+        assert!(opts.json);
+        assert!(matches!(opts.action, ProfileAction::Show(t) if t.name.as_deref() == Some("dev")));
+        assert!(matches!(
+            command(&["aurl", "profile", "list", "-v"]),
+            Ok(Command::Profile(ProfileOpts { verbose: true, .. }))
+        ));
+        assert!(command(&["aurl", "profile"]).is_err());
     }
 
     #[test]

@@ -252,13 +252,10 @@ $ aurl -p dev https://api.example.com/me
 |`keycloak`|`--domain <host>`, `--realm <name>`|`https://<host>/realms/<name>`|
 |`entra`|`--tenant <id, domain or common>`|`https://login.microsoftonline.com/<tenant>/v2.0`|
 |`google`|none|`https://accounts.google.com`|
-|`github`|none|GitHub has no metadata: aurl writes its three endpoints into the profile (`authorization_code` and `device_code`; the default scope is `read:user`)|
 
 ```
 $ aurl init --preset keycloak --domain kc.example.com --realm foo --client-id my-client -p dev
 ```
-
-The GitHub endpoints are written from what GitHub documents; they have not been checked against the live service.
 
 ### Register a client
 

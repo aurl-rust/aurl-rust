@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 ### Added
 
 - `aurl init --auth-server <URL>` creates or updates a profile from the server's metadata (RFC 8414, OpenID Connect discovery). Re-running it changes only the options you pass and keeps comments. If the cached endpoint stops working, aurl fetches the metadata again and retries once
-- `aurl init --preset auth0|entra|okta|keycloak|google|github` builds the server URL for a service (`--domain`, `--tenant`, `--realm`); GitHub has no metadata, so its endpoints are written into the profile
+- `aurl init --preset auth0|entra|okta|keycloak|google` builds the server URL for a service (`--domain`, `--tenant`, `--realm`)
 - `aurl init --register` registers a client at the server (RFC 7591) and writes the issued `client_id`
 - `device_code` grant (RFC 8628) for machines that can not open a browser
 - Token requests ask for JSON (`Accept: application/json`), and an error returned with status 200 is reported as an authorization failure (GitHub-style servers)

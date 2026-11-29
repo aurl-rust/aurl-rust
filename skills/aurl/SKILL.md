@@ -53,6 +53,6 @@ aurl profile doctor <profile>
 
 - `init` reads the server's metadata (RFC 8414 / OpenID Connect discovery) and writes `~/.config/aurl/profiles/<profile>.toml`. Pass `--grant device_code` for a machine that can not open a browser, `--grant client_credentials` for a service account.
 - `--register` registers a new client at the server (RFC 7591) and writes the issued client id.
-- Presets: `auth0`, `okta` (`--domain`), `keycloak` (`--domain`, `--realm`), `entra` (`--tenant`), `google`, `github`.
+- Presets: `auth0`, `okta` (`--domain`), `keycloak` (`--domain`, `--realm`), `entra` (`--tenant`), `google`.
 - `profile doctor` runs every check and tells what is wrong: a missing secret, a grant the server does not support, an unreachable token endpoint, a missing sign-in.
 - `aurl logout <profile>` removes the cached tokens.

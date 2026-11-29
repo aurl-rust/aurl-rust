@@ -76,7 +76,9 @@ src/
 ├── init.rs           # `aurl init`: `plan` (pure) decides what to write; `run` does discovery, registration and the writes
 ├── preset.rs         # `Preset` (auth0, entra, okta, keycloak, google) builds the auth server URL for `aurl init --preset`; pure
 ├── profile_view.rs   # Output of `aurl profile list` / `show` / `validate` (pure; literal secrets are `<redacted>`, `cmd` shows only the program)
-├── doctor.rs         # `aurl profile doctor`: `Check` / `Status`, the pure checks (grant and PKCE support, secret availability, cached token) and the report; the I/O checks are in `cli::doctor_checks`
+├── doctor/
+│   ├── mod.rs        # `aurl profile doctor`: `Check` / `Status`, the pure checks (grant and PKCE support, secret availability from an observed `Presence`, cached token) and the report
+│   └── probe.rs      # The I/O behind the checks: `observe` (an environment variable or a keychain item as `Presence`; `None` for a literal or `cmd`, which are not checked), `secret_check`, `token_endpoint`. The check sequence is `cli::doctor_checks`, which stays in `cli.rs` because it uses the endpoint resolution (`endpoints_for`) that returns `AppError`
 ├── skill.rs          # `aurl skill install|print|path`: the agent skill embedded from `skills/aurl/SKILL.md` (`include_str!`, so the plugin files and the binary can not drift), where each agent looks for it (`Agent`, `Scope`, `Roots`; `AURL_AGENT_HOME` replaces the home dir), and the install rules: a file that ends with aurl's version marker is replaced when the version differs, the same text is left alone, anything else is a conflict that stops every write unless `--force`
 ├── exec.rs           # `aurl exec`: environment variable name check, the exit code of the command (128 + signal), and `ExecError` (a profile with `allowed_hosts` is refused, because aurl can not limit where a command sends the token)
 ├── session.rs        # `Session`: what `login` / `status` show about a cached token, and when a person must sign in

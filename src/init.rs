@@ -329,13 +329,13 @@ pub async fn run(
     stores: &Stores<'_>,
     read_stdin: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, InitError> {
-    let metadata = discover(client, &settings.auth_server, settings.timeout)
-        .await
-        .map_err(InitError::Discovery)?;
     let existing = stores
         .profiles
         .read(&settings.profile)
         .map_err(InitError::Profile)?;
+    let metadata = discover(client, &settings.auth_server, settings.timeout)
+        .await
+        .map_err(InitError::Discovery)?;
     let client_secret = match &settings.client_secret {
         Some(SecretInput::Env(name)) => Some(SecretRef::Env(name.clone())),
         Some(SecretInput::Stdin) => Some(SecretRef::Literal(
@@ -994,6 +994,47 @@ mod test {
             profiles.read("dev").unwrap().unwrap().client_secret,
             Some(SecretRef::Literal("s3cret".to_string()))
         );
+    }
+
+    #[tokio::test]
+    async fn init_leaves_a_profile_for_a_newer_aurl_alone_and_fetches_no_metadata() {
+        let dirs = TempDir::new("newer-aurl");
+        let profiles = ProfileStore::new(dirs.path().join("profiles"));
+        let auth_servers = AuthServerStore::new(dirs.path().join("auth_servers"));
+        let stores = Stores {
+            profiles: &profiles,
+            auth_servers: &auth_servers,
+        };
+        let (listener, base) = bind();
+        let received = serve(
+            listener,
+            vec![(
+                "/.well-known/oauth-authorization-server".into(),
+                200,
+                mock_metadata(&base),
+            )],
+        );
+        let file = dirs.path().join("profiles/dev.toml");
+        std::fs::create_dir_all(dirs.path().join("profiles")).unwrap();
+        for rest in ["client_id = \"abc\"", "scopes = [\"a\", \"b\"]"] {
+            let text = format!("min_aurl_version = \"999.0.0\"\n{}\n", rest);
+            std::fs::write(&file, &text).unwrap();
+            let mut s = settings();
+            s.auth_server = base.clone();
+            let error = run(&s, &client(), &stores, || Err("unused".to_string())).await;
+            assert!(
+                matches!(
+                    error,
+                    Err(InitError::Profile(ProfileError::RequiresNewerAurl(_)))
+                ),
+                "{}: {:?}",
+                rest,
+                error
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
+        assert!(received.lock().unwrap().is_empty());
+        assert!(auth_servers.load(&base).is_none());
     }
 
     #[tokio::test]

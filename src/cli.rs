@@ -352,8 +352,8 @@ async fn execute_profile(opts: ProfileOpts) -> Result<Outcome, AppError> {
             settings.format,
         ),
         ProfileTask::Show(name) => {
-            let data = profiles.require(&name).map_err(AppError::Profile)?;
-            profile_view::show(&name, &data, Version::running(), settings.format)
+            let inspection = profiles.inspect(&name).map_err(AppError::Profile)?;
+            profile_view::show(&name, &inspection, settings.format)
         }
         ProfileTask::Doctor { profile, timeout } => {
             let client = build_client(internal_client_builder())?;
@@ -395,23 +395,11 @@ async fn doctor_checks(
 ) -> Vec<Check> {
     let mut checks = Vec::new();
     let profiles = ProfileStore::new(paths.profiles_dir());
-    let data = match profiles.require(name) {
-        Ok(data) => {
-            checks.push(Check::new("profile", Status::Ok, "read"));
-            data
-        }
-        Err(e) => {
-            checks.push(Check::new("profile", Status::Fail, e.to_string()));
-            return checks;
-        }
+    let (read, data) = doctor::read_profile(profiles.inspect(name), Version::running());
+    checks.extend(read);
+    let Some(data) = data else {
+        return checks;
     };
-    if let Some(check) = doctor::aurl_version(name, &data, Version::running()) {
-        let unmet = check.status == Status::Fail;
-        checks.push(check);
-        if unmet {
-            return checks;
-        }
-    }
     let auth_servers = AuthServerStore::new(paths.auth_servers_dir());
     let endpoints = match endpoints_for(&data, client, &auth_servers, timeout).await {
         Ok((endpoints, origin)) => {
@@ -514,8 +502,6 @@ async fn load_profile(
 ) -> Result<LoadedProfile, AppError> {
     let data = ProfileStore::new(paths.profiles_dir())
         .require(name)
-        .map_err(AppError::Profile)?;
-    data.check_aurl_version(name, Version::running())
         .map_err(AppError::Profile)?;
     let (endpoints, origin) = endpoints_for(&data, client, auth_servers, timeout).await?;
     let config = OAuth2Config::from_profile(&data, &endpoints).map_err(AppError::Config)?;
@@ -1566,7 +1552,7 @@ mod test {
 
         for result in [loaded.map(|_| ()), request.map(|_| ())] {
             let message = match result {
-                Err(AppError::Profile(e @ ProfileError::RequiresNewerAurl { .. })) => e.to_string(),
+                Err(AppError::Profile(e @ ProfileError::RequiresNewerAurl(_))) => e.to_string(),
                 other => panic!("{:?}", other),
             };
             assert!(

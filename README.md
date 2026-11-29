@@ -93,6 +93,8 @@ Options:
           Maximum number of redirects to follow [default: 5]
   -h, --help
           Print help
+  -V, --version
+          Print version
 
 To create a profile from an authorization server's metadata, run `aurl init --help`. To sign in, sign out or check a token, run `aurl login --help`, `aurl logout --help` or `aurl status --help`.
 ```

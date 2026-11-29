@@ -27,7 +27,11 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/install-pstack.sh", "timeout": 300 }
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/install-pstack.sh",
+            "timeout": 300
+          }
         ]
       }
     ],
@@ -35,17 +39,27 @@
       {
         "matcher": "Edit|MultiEdit|Write",
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fmt-rs.sh" }
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fmt-rs.sh"
+          }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-on-stop.sh", "timeout": 600 }
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-on-stop.sh",
+            "timeout": 600
+          }
         ]
       }
     ]
+  },
+  "enabledPlugins": {
+    "pstack@pstack-claude": true
   },
   "extraKnownMarketplaces": {
     "pstack-claude": {
@@ -56,8 +70,5 @@
       },
       "autoUpdate": false
     }
-  },
-  "enabledPlugins": {
-    "pstack@pstack-claude": true
   }
 }

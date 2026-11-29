@@ -218,7 +218,56 @@ $ aurl -p dev https://api.example.com/me
 - Running `aurl init` for a profile that already exists changes only the options you pass. Other keys and comments stay as they are.
 - The client secret is never taken as a command-line argument. Use `--client-secret-env NAME` (the profile then refers to the variable) or `--client-secret-stdin` (the profile stores it in plain text).
 - Warnings (for example, a server that does not list `client_secret_basic`, or endpoints on another origin) go to stderr. The summary of the profile, without secrets, goes to stdout.
-- Dynamic client registration is not supported yet, so `--client-id` is required for a new profile.
+- `--client-id` is required for a new profile, unless you pass `--register`.
+
+### Presets
+
+`--preset` builds the server URL for a service, so you do not have to look it up. Use it instead of `--auth-server`.
+
+|`--preset`|options|server|
+|----------|-------|------|
+|`auth0`, `okta`|`--domain <host>`|`https://<host>`|
+|`keycloak`|`--domain <host>`, `--realm <name>`|`https://<host>/realms/<name>`|
+|`entra`|`--tenant <id, domain or common>`|`https://login.microsoftonline.com/<tenant>/v2.0`|
+|`google`|none|`https://accounts.google.com`|
+|`github`|none|GitHub has no metadata: aurl writes its three endpoints into the profile (`authorization_code` and `device_code`; the default scope is `read:user`)|
+
+```
+$ aurl init --preset keycloak --domain kc.example.com --realm foo --client-id my-client -p dev
+```
+
+The GitHub endpoints are written from what GitHub documents; they have not been checked against the live service.
+
+### Register a client
+
+`--register` registers a new client at the server's `registration_endpoint` ([RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591)) and writes the issued `client_id` (and `client_secret`, in plain text, with a warning) to the profile. It does not take `--client-id` or `--client-secret-*`, and it refuses a profile that already has a `client_id`. A public client is registered for `authorization_code` and `device_code`, a confidential one for `client_credentials` and `password`.
+
+```
+$ aurl init --auth-server https://idp.example.com --register -p dev
+```
+
+### No browser: `device_code`
+
+For an SSH session, a container or an agent, use the device authorization grant ([RFC 8628](https://datatracker.ietf.org/doc/html/rfc8628)). aurl prints a URL and a code on stderr, then waits until you approve the sign-in on any device.
+
+```
+$ aurl init --auth-server https://idp.example.com --grant device_code --client-id my-client -p dev
+$ aurl login dev
+Open https://idp.example.com/activate and enter the code WXYZ-9999
+```
+
+The device authorization endpoint is taken from the metadata (`device_authorization_endpoint`), or from `auth_server_device_endpoint`. Like `authorization_code`, it needs a person: `--non-interactive` exits with status `3` and `aurl status` shows `sign-in needed`.
+
+### Check a profile: `aurl profile`
+
+```
+$ aurl profile list              # names
+$ aurl profile show dev          # the settings; secrets are hidden
+$ aurl profile validate dev      # complete? endpoints known?
+$ aurl profile doctor dev        # every check, and what is wrong
+```
+
+`doctor` checks the profile, the endpoints, whether the server supports the grant (and PKCE), whether a secret variable is set, whether the token endpoint answers, and the cached token. It runs every check and exits with status `1` if one fails. All of them take `--json`.
 
 ## Profile
 
@@ -229,7 +278,8 @@ One profile is one TOML file, `<profiles dir>/<name>.toml`. The name may contain
 |`auth_server` | URL of the authorization server (the OIDC `issuer`). The token and authorization endpoints are taken from its metadata. | required unless both endpoints below are set | `https://idp.example.com/realms/foo` |
 |`auth_server_token_endpoint`| Token endpoint. When set, it wins over the metadata. See [RFC6749#section-3.2](https://datatracker.ietf.org/doc/html/rfc6749#section-3.2) | required without `auth_server` | `https://example.auth0.com/oauth/token`
 |`auth_server_auth_endpoint` | Authorization endpoint (`authorization_code` only). When set, it wins over the metadata. See [RFC6749#section-3.1](https://datatracker.ietf.org/doc/html/rfc6749#section-3.1) | required for `authorization_code` without `auth_server` | `https://example.auth0.com/authorize`
-|`grant_type` | `authorization_code` (or `auth`), `client_credentials` (or `client`), `password` | required | `authorization_code` |
+|`auth_server_device_endpoint` | Device authorization endpoint (`device_code` only). When set, it wins over the metadata. See [RFC8628#section-3.1](https://datatracker.ietf.org/doc/html/rfc8628#section-3.1) | required for `device_code` without `auth_server` | `https://idp.example.com/device`
+|`grant_type` | `authorization_code` (or `auth`), `device_code` (or `device`), `client_credentials` (or `client`), `password` | required | `authorization_code` |
 |`client_id`  | Client id | required | `5D0AD236-796A-4098-8220-D04D8920F0CA` |
 |`client_secret` | Client secret. A string, or a reference (see below) | optional | `{ env = "IDP_SECRET" }`
 |`username`, `password` | For the `password` grant. `password` is a string or a reference | required for `password` | `{ env = "IDP_PASSWORD" }`

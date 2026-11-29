@@ -102,9 +102,7 @@ pub fn serve_with(
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            let request = read_request(&mut stream);
             if let Ok(mut log) = record.lock() {
                 log.push(request.clone());
             }
@@ -124,6 +122,28 @@ pub fn serve_with(
         }
     });
     received
+}
+
+fn read_request(stream: &mut impl Read) -> String {
+    let mut received = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut buf).unwrap_or(0);
+        received.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&received);
+        let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+            let length = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse().ok())
+                .unwrap_or(0);
+            body.len() >= length
+        });
+        if n == 0 || complete {
+            return text.into_owned();
+        }
+    }
 }
 
 pub fn client() -> Client {

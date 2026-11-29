@@ -56,10 +56,14 @@ impl Server {
                     .and_then(|target| target.split('?').next())
                     .unwrap_or("/")
                     .to_string();
+                let refresh = request
+                    .contains("grant_type=refresh_token")
+                    .then(|| format!("{path}#refresh"));
                 record.lock().unwrap().push(request);
-                let (status, headers, body) = routes
-                    .iter()
-                    .find(|r| r.path == path)
+                let matching = |key: &str| routes.iter().find(|r| r.path == key);
+                let (status, headers, body) = refresh
+                    .and_then(|key| matching(&key))
+                    .or_else(|| matching(&path))
                     .map(|r| (r.status, r.headers, r.body))
                     .unwrap_or((404, "", "not found"));
                 write!(
@@ -306,6 +310,35 @@ fn failed_api_request_logs_no_secret() {
     ] {
         home.run(&[&url]).assert_no_secret(1);
         home.run(&verbose(&url)).assert_no_secret(1);
+    }
+}
+
+#[test]
+fn renewing_with_a_refresh_token_logs_no_secret() {
+    const SHORT_LIVED: &str = r#"{"access_token":"SECRET-T","token_type":"bearer","expires_in":1,"refresh_token":"SECRET-R"}"#;
+    for (status, body, expected_code, token_requests) in [
+        (200, SHORT_LIVED, 0, 2),
+        (400, r#"{"error":"invalid_grant","hint":"SECRET-E"}"#, 0, 3),
+        (500, "SECRET-E", 1, 2),
+    ] {
+        let server = Server::start(vec![
+            route("/token", 200, SHORT_LIVED),
+            route("/token#refresh", status, body),
+            route("/api", 200, "ok"),
+        ]);
+        let home = Home::client_credentials(&format!("{}/token", server.base));
+        let url = api_url(&server.base);
+        home.run(&verbose(&url)).assert_no_secret(0);
+
+        home.run(&verbose(&url)).assert_no_secret(expected_code);
+
+        let sent: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.starts_with("POST /token "))
+            .collect();
+        assert_eq!(sent.len(), token_requests, "{status}");
+        assert!(sent[1].contains("refresh_token=SECRET-R"), "{status}");
     }
 }
 

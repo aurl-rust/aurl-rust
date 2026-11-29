@@ -13,7 +13,7 @@ pub use config::Grant;
 pub use config::{
     ConfigError, Endpoints, GrantType, OAuth2Config, RedirectDefaults, needs_discovery,
 };
-pub use token::TokenCache;
+pub use token::{AccessToken, TokenCache};
 
 #[derive(Debug)]
 pub enum AccessTokenError {
@@ -40,6 +40,14 @@ impl Display for AccessTokenError {
 }
 
 impl AccessTokenError {
+    pub fn rejects_refresh_token(&self) -> bool {
+        matches!(
+            self,
+            AccessTokenError::HttpError(e)
+                if matches!(e.status().map(|s| s.as_u16()), Some(400 | 401 | 403))
+        )
+    }
+
     pub fn suggests_stale_endpoint(&self) -> bool {
         matches!(
             self,

@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Use the refresh token to renew an expired or rejected access token, so `authorization_code` does not open the browser again while the refresh token is accepted
+- A cached token is no longer rewritten when it is used
+- `rust-version` is now 1.89 (file locking in the standard library)
 - `client_secret` and `password` can be read from the output of a command: `{ cmd = ["program", "argument"] }`, run without a shell only when a token is requested
 - CI compiles each release target of its matrix (it checked only the host of each runner before)
 - Warn on stderr when a profile or a token file is accessible to other users (not on Windows)

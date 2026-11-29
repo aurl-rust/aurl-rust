@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use crate::discovery::AuthServerMetadata;
+use crate::keychain::{Presence, registration_hint};
 use crate::oauth2::GrantType;
 use crate::report::Format;
 use crate::secret::SecretRef;
@@ -79,6 +80,7 @@ pub fn secret_available(
     name: &'static str,
     secret: Option<&SecretRef>,
     env_is_set: impl Fn(&str) -> bool,
+    keychain: Option<&Presence>,
 ) -> Check {
     match secret {
         None => Check::new(name, Status::Ok, "not set"),
@@ -93,6 +95,30 @@ pub fn secret_available(
             Status::Fail,
             format!("environment variable {} is not set", var),
         ),
+        Some(SecretRef::Keychain(item)) => match keychain {
+            Some(Presence::Present) => {
+                Check::new(name, Status::Ok, format!("keychain item {} exists", item))
+            }
+            Some(Presence::Missing) => Check::new(
+                name,
+                Status::Fail,
+                format!(
+                    "keychain item {} was not found. {}",
+                    item,
+                    registration_hint(item)
+                ),
+            ),
+            Some(Presence::Unknown(reason)) => Check::new(
+                name,
+                Status::Warn,
+                format!("not checked: keychain item {} ({})", item, reason),
+            ),
+            None => Check::new(
+                name,
+                Status::Warn,
+                format!("not checked: keychain item {}", item),
+            ),
+        },
         Some(SecretRef::Command(line)) => Check::new(
             name,
             Status::Ok,
@@ -145,6 +171,7 @@ pub fn render(profile: &str, checks: &[Check], format: Format) -> String {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::keychain::KeychainItem;
 
     fn metadata(grants: Option<&[&str]>, pkce: Option<&[&str]>) -> AuthServerMetadata {
         let list = |l: Option<&[&str]>| l.map(|l| l.iter().map(|s| s.to_string()).collect());
@@ -187,13 +214,36 @@ mod test {
     #[test]
     fn a_secret_variable_that_is_not_set_fails_without_showing_any_value() {
         let secret = SecretRef::Env("IDP_SECRET".to_string());
-        let missing = secret_available("client_secret", Some(&secret), |_| false);
+        let missing = secret_available("client_secret", Some(&secret), |_| false, None);
         assert_eq!(missing.status, Status::Fail);
-        let set = secret_available("client_secret", Some(&secret), |v| v == "IDP_SECRET");
+        let set = secret_available("client_secret", Some(&secret), |v| v == "IDP_SECRET", None);
         assert_eq!(set.status, Status::Ok);
         let literal = SecretRef::Literal("SECRET-literal".to_string());
-        let check = secret_available("client_secret", Some(&literal), |_| false);
+        let check = secret_available("client_secret", Some(&literal), |_| false, None);
         assert!(!check.detail.contains("SECRET-literal"));
+    }
+
+    #[test]
+    fn a_keychain_item_is_checked_only_as_far_as_the_store_could_tell() {
+        let item = KeychainItem::new("aurl", "idp").unwrap();
+        let secret = SecretRef::Keychain(item);
+        let status = |presence: Option<Presence>| {
+            secret_available("client_secret", Some(&secret), |_| false, presence.as_ref()).status
+        };
+        assert_eq!(status(Some(Presence::Present)), Status::Ok);
+        assert_eq!(status(Some(Presence::Missing)), Status::Fail);
+        assert_eq!(
+            status(Some(Presence::Unknown("denied".into()))),
+            Status::Warn
+        );
+        assert_eq!(status(None), Status::Warn);
+        let missing = secret_available(
+            "client_secret",
+            Some(&secret),
+            |_| false,
+            Some(&Presence::Missing),
+        );
+        assert!(missing.detail.contains("`aurl`") && missing.detail.contains("`idp`"));
     }
 
     #[test]

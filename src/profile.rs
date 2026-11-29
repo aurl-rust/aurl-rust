@@ -8,6 +8,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Value};
 use crate::fsutil::{
     CreateError, create_private_new, warn_if_others_can_access, write_private_atomic,
 };
+use crate::keychain::KeychainItem;
 use crate::secret::{CommandLine, SecretRef};
 
 #[derive(Debug, PartialEq)]
@@ -266,10 +267,18 @@ fn secret_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<SecretRef>,
                     "`cmd` must be an array of strings: the program and its arguments",
                 )
             }),
+        (Some(("keychain", value)), None) => keychain_item(value)
+            .map(|item| Some(SecretRef::Keychain(item)))
+            .ok_or_else(|| {
+                invalid(
+                    key,
+                    "`keychain` must be a table with a non-empty `service` and `account` (strings), for example { keychain = { service = \"aurl\", account = \"idp\" } }",
+                )
+            }),
         (Some((source, _)), None) => Err(invalid(
             key,
             &format!(
-                "has an unsupported source `{}` (supported: env, cmd)",
+                "has an unsupported source `{}` (supported: env, cmd, keychain)",
                 source
             ),
         )),
@@ -278,6 +287,15 @@ fn secret_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<SecretRef>,
             "must have exactly one source such as { env = \"NAME\" }",
         )),
     }
+}
+
+fn keychain_item(value: &Item) -> Option<KeychainItem> {
+    let table = value.as_table_like()?;
+    if table.len() != 2 {
+        return None;
+    }
+    let text = |name: &str| table.get(name)?.as_str();
+    KeychainItem::new(text("service")?, text("account")?)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -323,6 +341,14 @@ fn to_value(value: &FieldValue) -> Value {
                 .collect::<Array>();
             let mut table = InlineTable::new();
             table.insert("cmd", Value::Array(words));
+            Value::InlineTable(table)
+        }
+        FieldValue::Secret(SecretRef::Keychain(item)) => {
+            let mut inner = InlineTable::new();
+            inner.insert("service", Value::from(item.service()));
+            inner.insert("account", Value::from(item.account()));
+            let mut table = InlineTable::new();
+            table.insert("keychain", Value::InlineTable(inner));
             Value::InlineTable(table)
         }
     }
@@ -626,9 +652,9 @@ mod test {
             other => panic!("expected InvalidField, got {:?}", other),
         };
         assert_eq!(key_message("client_id = 1").0, "client_id");
-        let (key, message) = key_message("client_secret = { keychain = \"item\" }");
+        let (key, message) = key_message("client_secret = { vault = \"item\" }");
         assert_eq!(key, "client_secret");
-        assert!(message.contains("`keychain`") && message.contains("env, cmd"));
+        assert!(message.contains("`vault`") && message.contains("env, cmd, keychain"));
         assert_eq!(key_message("client_secret = { }").0, "client_secret");
         assert_eq!(
             key_message("client_secret = { env = \"A\", cmd = \"b\" }").0,
@@ -812,7 +838,54 @@ mod test {
         assert!(!is_valid_name(&"a".repeat(MAX_NAME_LEN + 1)));
     }
 
+    fn keychain_key_message(text: &str) -> String {
+        match ProfileData::parse(text) {
+            Err(ProfileError::InvalidField { key, message }) => {
+                assert_eq!(key, "client_secret");
+                message
+            }
+            other => panic!("expected InvalidField, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_keychain_reference_needs_a_non_empty_service_and_account_and_nothing_else() {
+        let data = ProfileData::parse(
+            "client_secret = { keychain = { service = \"aurl\", account = \"idp/client_secret\" } }",
+        )
+        .unwrap();
+        assert_eq!(
+            data.client_secret,
+            Some(SecretRef::Keychain(
+                KeychainItem::new("aurl", "idp/client_secret").unwrap()
+            ))
+        );
+        for bad in [
+            "{ keychain = \"item\" }",
+            "{ keychain = { service = \"aurl\" } }",
+            "{ keychain = { account = \"idp\" } }",
+            "{ keychain = { service = \"\", account = \"idp\" } }",
+            "{ keychain = { service = \"aurl\", account = \"\" } }",
+            "{ keychain = { service = \"aurl\", account = 1 } }",
+            "{ keychain = { service = \"aurl\", account = \"idp\", extra = \"x\" } }",
+        ] {
+            let message = keychain_key_message(&format!("client_secret = {}", bad));
+            assert!(message.contains("`keychain`"), "{}: {}", bad, message);
+        }
+    }
+
     proptest! {
+        #[test]
+        fn a_keychain_reference_round_trips_for_any_service_and_account(
+            service in ".+",
+            account in ".+",
+        ) {
+            let item = KeychainItem::new(service, account).unwrap();
+            let value = to_value(&FieldValue::Secret(SecretRef::Keychain(item.clone())));
+            let data = ProfileData::parse(&format!("client_secret = {}", value)).unwrap();
+            prop_assert_eq!(data.client_secret, Some(SecretRef::Keychain(item)));
+        }
+
         #[test]
         fn a_valid_name_always_stays_inside_the_profiles_dir(name in "\\PC{0,80}") {
             let store = ProfileStore::new(PathBuf::from("/base/profiles"));

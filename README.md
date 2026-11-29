@@ -347,11 +347,20 @@ When the token response has a `refresh_token`, aurl stores it with the access to
 client_secret = "plain-text-value"      # stored as is (not recommended)
 client_secret = { env = "IDP_SECRET" }  # read from the environment variable when a token is requested
 client_secret = { cmd = ["op", "read", "op://vault/item/secret"] }  # the output of a command, run when a token is requested
+client_secret = { keychain = { service = "aurl", account = "idp/client_secret" } }  # macOS Keychain or Windows Credential Manager
 ```
 
 A reference can also be written as a table (`[client_secret]` with `env = "NAME"`). When `aurl init` updates such a secret it rewrites it in the inline form, and a comment above the `[client_secret]` header is lost, so prefer the inline form.
 
-aurl reads a reference only when it has to request a token. While a cached token is valid, the variable does not need to be set and the command does not run. More sources (OS keychains) will use the same table form.
+aurl reads a reference only when it has to request a token. While a cached token is valid, the variable does not need to be set and the command does not run.
+
+#### Keychain
+
+`keychain` reads the secret from the OS credential store when a token is requested. `service` and `account` are both required and must not be empty. The profile can be read on every OS (`aurl profile show` and `validate` work), but the secret is read only on macOS and Windows. On other systems use `cmd` with `secret-tool` or `pass`.
+
+- **macOS**: aurl runs `/usr/bin/security find-generic-password -s <service> -a <account> -w` (no shell; the same limits as `cmd`: `--timeout`, one line, 64 KiB). Add the item once with `security add-generic-password -s aurl -a idp/client_secret -w`, which asks for the value. Exit status 44 of `security` means the item does not exist, and aurl says so with the command to add it. aurl does not call the Keychain API itself, so a new aurl binary does not ask you to allow access again.
+- **Windows**: aurl reads the generic credential in Credential Manager whose network address (target name) is `<service>/<account>`.
+- Errors name only the service and the account, never the value. `aurl profile doctor` checks that the item exists without reading its value; when it can not tell, it reports `not checked`.
 
 #### Secret commands
 

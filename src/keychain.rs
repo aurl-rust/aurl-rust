@@ -131,14 +131,14 @@ fn shell_word(word: &str) -> String {
     }
 }
 
-pub trait SecretStore {
+pub trait Keychain {
     async fn read(&self, item: &KeychainItem) -> Result<String, KeychainFailure>;
     async fn presence(&self, item: &KeychainItem) -> Presence;
 }
 
 pub struct OsKeychain;
 
-impl SecretStore for OsKeychain {
+impl Keychain for OsKeychain {
     async fn read(&self, item: &KeychainItem) -> Result<String, KeychainFailure> {
         platform::read(item).await
     }
@@ -338,7 +338,7 @@ pub mod fake {
         pub presence: Presence,
     }
 
-    impl SecretStore for FakeStore {
+    impl Keychain for FakeStore {
         async fn read(&self, _item: &KeychainItem) -> Result<String, KeychainFailure> {
             self.read.clone()
         }
@@ -348,21 +348,9 @@ pub mod fake {
         }
     }
 
-    pub struct NoStore;
-
-    impl SecretStore for NoStore {
-        async fn read(&self, _item: &KeychainItem) -> Result<String, KeychainFailure> {
-            Err(KeychainFailure::NotFound)
-        }
-
-        async fn presence(&self, _item: &KeychainItem) -> Presence {
-            Presence::Missing
-        }
-    }
-
     pub struct HangingStore;
 
-    impl SecretStore for HangingStore {
+    impl Keychain for HangingStore {
         async fn read(&self, _item: &KeychainItem) -> Result<String, KeychainFailure> {
             std::future::pending().await
         }

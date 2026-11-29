@@ -267,7 +267,7 @@ mod test {
         assert_eq!(token_requests(), 2);
     }
 
-    async fn send_twice(name: &str, token_response: &str) -> (Vec<String>, bool) {
+    async fn send_twice(dir_label: &str, token_response: &str) -> (Vec<String>, bool) {
         let (listener, base) = bind();
         let received = serve(
             listener,
@@ -276,7 +276,7 @@ mod test {
                 ("/api".into(), 200, "{}".into()),
             ],
         );
-        let dir = TempDir::new(name);
+        let dir = TempDir::new(dir_label);
         let dispatcher = Dispatcher {
             clients: clients(),
             cache: TokenCache::new(dir.path().to_path_buf()),
@@ -630,10 +630,10 @@ mod refresh {
     }
 
     impl Setup {
-        fn new(name: &str, answer: impl Fn(&str) -> Reply + Send + 'static) -> Setup {
+        fn new(dir_label: &str, answer: impl Fn(&str) -> Reply + Send + 'static) -> Setup {
             let (listener, base) = bind();
             let received = serve_with(listener, answer);
-            let dir = TempDir::new(name);
+            let dir = TempDir::new(dir_label);
             let config = OAuth2Config {
                 grant: Grant::ClientCredentials,
                 token_endpoint: format!("{}/token", base),

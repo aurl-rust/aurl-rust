@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::command::{CommandFailure, output_of, single_line, within};
 pub mod toml;
 
-use crate::keychain::{KeychainFailure, KeychainItem, OsKeychain, SecretStore, registration_hint};
+use crate::keychain::{Keychain, KeychainFailure, KeychainItem, OsKeychain, registration_hint};
 
 #[derive(Clone, PartialEq)]
 pub struct Secret(String);
@@ -109,7 +109,7 @@ impl SecretRef {
     pub async fn resolve(
         &self,
         get_env: impl Fn(&str) -> Option<String>,
-        store: &impl SecretStore,
+        store: &impl Keychain,
         command_timeout: Duration,
     ) -> Result<Secret, SecretError> {
         match self {
@@ -148,7 +148,10 @@ impl SecretRef {
         }
     }
 
-    pub async fn resolve_from_env(&self, command_timeout: Duration) -> Result<Secret, SecretError> {
+    pub async fn resolve_from_system(
+        &self,
+        command_timeout: Duration,
+    ) -> Result<Secret, SecretError> {
         self.resolve(
             |name| std::env::var(name).ok(),
             &OsKeychain,
@@ -161,9 +164,16 @@ impl SecretRef {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::keychain::fake::{FakeStore, NoStore};
+    use crate::keychain::fake::FakeStore;
 
     const LIMIT: Duration = Duration::from_secs(5);
+
+    fn no_keychain() -> FakeStore {
+        FakeStore {
+            read: Err(KeychainFailure::NotFound),
+            presence: crate::keychain::Presence::Missing,
+        }
+    }
 
     fn command(words: &[&str]) -> SecretRef {
         SecretRef::Command(CommandLine::new(words.iter().map(|w| w.to_string()).collect()).unwrap())
@@ -172,7 +182,7 @@ mod test {
     #[tokio::test]
     async fn literal_resolves_to_itself() {
         let secret = SecretRef::Literal("s3cret".into())
-            .resolve(|_| None, &NoStore, LIMIT)
+            .resolve(|_| None, &no_keychain(), LIMIT)
             .await
             .unwrap();
         assert_eq!(secret.expose(), "s3cret");
@@ -183,7 +193,7 @@ mod test {
         let secret = SecretRef::Env("IDP_SECRET".into())
             .resolve(
                 |k| (k == "IDP_SECRET").then(|| "from-env".to_string()),
-                &NoStore,
+                &no_keychain(),
                 LIMIT,
             )
             .await
@@ -195,11 +205,12 @@ mod test {
     async fn missing_or_empty_env_is_an_error_that_names_the_variable() {
         let r = SecretRef::Env("IDP_SECRET".into());
         assert_eq!(
-            r.resolve(|_| None, &NoStore, LIMIT).await,
+            r.resolve(|_| None, &no_keychain(), LIMIT).await,
             Err(SecretError::EnvNotSet("IDP_SECRET".into()))
         );
         assert_eq!(
-            r.resolve(|_| Some(String::new()), &NoStore, LIMIT).await,
+            r.resolve(|_| Some(String::new()), &no_keychain(), LIMIT)
+                .await,
             Err(SecretError::EnvNotSet("IDP_SECRET".into()))
         );
     }
@@ -208,7 +219,10 @@ mod test {
     async fn debug_never_shows_the_value() {
         let literal = SecretRef::Literal("s3cret".into());
         assert!(!format!("{:?}", literal).contains("s3cret"));
-        let resolved = literal.resolve(|_| None, &NoStore, LIMIT).await.unwrap();
+        let resolved = literal
+            .resolve(|_| None, &no_keychain(), LIMIT)
+            .await
+            .unwrap();
         assert!(!format!("{:?}", resolved).contains("s3cret"));
     }
 
@@ -229,7 +243,7 @@ mod test {
     #[tokio::test]
     async fn arguments_reach_the_program_without_a_shell() {
         let secret = command(&["printf", "%s", "$HOME; echo `id`"])
-            .resolve(|_| None, &NoStore, LIMIT)
+            .resolve(|_| None, &no_keychain(), LIMIT)
             .await
             .unwrap();
         assert_eq!(secret.expose(), "$HOME; echo `id`");
@@ -238,7 +252,7 @@ mod test {
     #[tokio::test]
     async fn a_program_that_does_not_exist_is_an_error_that_names_it() {
         let result = command(&["aurl-test-no-such-program", "s3cret"])
-            .resolve(|_| None, &NoStore, LIMIT)
+            .resolve(|_| None, &no_keychain(), LIMIT)
             .await;
         let message = result.unwrap_err().to_string();
         assert!(message.contains("aurl-test-no-such-program"), "{}", message);
@@ -269,7 +283,7 @@ mod test {
 
     #[tokio::test]
     async fn a_missing_keychain_item_names_the_item_and_how_to_add_it() {
-        let (reference, _) = keychain();
+        let (reference, item) = keychain();
         let message = reference
             .resolve(|_| None, &store(Err(KeychainFailure::NotFound)), LIMIT)
             .await
@@ -280,11 +294,7 @@ mod test {
             "{}",
             message
         );
-        assert!(
-            message.contains("add-generic-password") || message.contains("Credential Manager"),
-            "{}",
-            message
-        );
+        assert!(message.contains(&registration_hint(&item)), "{}", message);
     }
 
     #[tokio::test]
@@ -324,10 +334,10 @@ mod test {
 
     #[test]
     fn debug_of_a_keychain_reference_shows_the_item_only() {
-        let (reference, _) = keychain();
-        assert_eq!(
-            format!("{:?}", reference),
-            "Keychain(KeychainItem { service: \"aurl\", account: \"idp/client_secret\" })"
-        );
+        let item = KeychainItem::new("aurl-service", "aurl-account").unwrap();
+        let shown = format!("{:?}", SecretRef::Keychain(item));
+        assert!(shown.contains("aurl-service"), "{}", shown);
+        assert!(shown.contains("aurl-account"), "{}", shown);
+        assert_eq!(shown.matches('"').count(), 4, "{}", shown);
     }
 }

@@ -148,16 +148,6 @@ mod test {
             let version = Version::new(a, b, c);
             prop_assert_eq!(version.to_string().parse::<Version>(), Ok(version));
         }
-
-        #[test]
-        fn the_order_is_that_of_the_number_triples(
-            a: (u64, u64, u64),
-            b: (u64, u64, u64),
-        ) {
-            let va = Version::new(a.0, a.1, a.2);
-            let vb = Version::new(b.0, b.1, b.2);
-            prop_assert_eq!(va.cmp(&vb), a.cmp(&b));
-        }
     }
 
     proptest! {

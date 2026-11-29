@@ -5,7 +5,7 @@ use reqwest::Client;
 use super::{Check, Status, secret_available};
 use crate::command::within;
 use crate::error_chain::HttpError;
-use crate::keychain::{OsKeychain, Presence, SecretStore};
+use crate::keychain::{Keychain, OsKeychain, Presence};
 use crate::secret::SecretRef;
 
 pub async fn observe(secret: &SecretRef, timeout: Duration) -> Option<Presence> {

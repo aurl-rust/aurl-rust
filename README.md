@@ -1,9 +1,17 @@
 aurl-rust
 ====
 
-## Description
+**OAuth2 for agents and scripts: sign in once, then call APIs without handling tokens.**
 
-*aurl-rust* is yet another implementation of [aurl](https://github.com/classmethod/aurl): an HTTP client for APIs protected by OAuth2, made so that a person signs in once and then people, scripts and AI agents can call the API safely.
+## Concept
+
+`aurl` is a `curl`-like command for APIs protected by OAuth2. It signs in, keeps and renews the token, and sends your request with it, so an AI agent or a script can call the API without ever being handed the token or waiting for a browser.
+
+## Relationship to the original
+
+aurl-rust is yet another implementation of [aurl](https://github.com/classmethod/aurl) by Classmethod, written in Rust. The idea comes from the original: an HTTP client that takes care of the OAuth2 sign-in for you. Thanks to its authors.
+
+## What aurl does
 
 aurl signs in with the grant of a profile (Authorization Code with PKCE, Device Code, Client Credentials, Password), caches and refreshes the access token, and sends your request with it. Where `curl` needs a token you fetched by hand, aurl does that for you, and it is built to be run by something that is not a person:
 

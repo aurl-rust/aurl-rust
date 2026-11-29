@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::discovery::AuthServerMetadata;
 use crate::keychain::{Presence, registration_hint};
 use crate::oauth2::GrantType;
-use crate::profile::ProfileData;
+use crate::profile::{Inspection, ProfileData, ProfileError};
 use crate::report::Format;
 use crate::secret::SecretRef;
 use crate::session::Session;
@@ -129,19 +129,43 @@ pub fn secret_available(
     }
 }
 
-pub fn aurl_version(name: &str, data: &ProfileData, running: Version) -> Option<Check> {
-    let required = data.min_aurl_version?;
-    Some(match data.check_aurl_version(name, running) {
-        Ok(()) => Check::new(
-            "aurl version",
-            Status::Ok,
-            format!(
-                "the profile needs {} or later (running {})",
-                required, running
-            ),
+pub fn read_profile(
+    inspection: Result<Inspection, ProfileError>,
+    running: Version,
+) -> (Vec<Check>, Option<ProfileData>) {
+    let read = Check::new("profile", Status::Ok, "read");
+    match inspection {
+        Err(e) => (
+            vec![Check::new("profile", Status::Fail, e.to_string())],
+            None,
         ),
-        Err(e) => Check::new("aurl version", Status::Fail, e.to_string()),
-    })
+        Ok(Inspection::Supported(data)) => {
+            let mut checks = vec![read];
+            checks.extend(data.min_aurl_version.map(|required| {
+                Check::new(
+                    "aurl version",
+                    Status::Ok,
+                    format!(
+                        "the profile needs {} or later (running {})",
+                        required, running
+                    ),
+                )
+            }));
+            (checks, Some(data))
+        }
+        Ok(Inspection::Unsupported { requirement, data }) => {
+            let profile = match data {
+                Ok(_) => read,
+                Err(e) => Check::new(
+                    "profile",
+                    Status::Warn,
+                    format!("{} (the profile is for a newer aurl)", e),
+                ),
+            };
+            let version = Check::new("aurl version", Status::Fail, requirement.to_string());
+            (vec![profile, version], None)
+        }
+    }
 }
 
 pub fn token_cache(session: &Session) -> Check {
@@ -189,6 +213,7 @@ pub fn render(profile: &str, checks: &[Check], format: Format) -> String {
 mod test {
     use super::*;
     use crate::keychain::KeychainItem;
+    use crate::profile::NewerAurlRequired;
 
     fn metadata(grants: Option<&[&str]>, pkce: Option<&[&str]>) -> AuthServerMetadata {
         let list = |l: Option<&[&str]>| l.map(|l| l.iter().map(|s| s.to_string()).collect());
@@ -240,19 +265,66 @@ mod test {
         assert!(!check.detail.contains("SECRET-literal"));
     }
 
+    fn unsupported(data: Result<ProfileData, ProfileError>) -> Inspection {
+        Inspection::Unsupported {
+            requirement: NewerAurlRequired {
+                name: "idp".to_string(),
+                required: Version::new(1, 2, 0),
+                running: Version::new(1, 1, 0),
+            },
+            data,
+        }
+    }
+
+    fn named(checks: &[Check]) -> Vec<(&'static str, Status)> {
+        checks.iter().map(|c| (c.name, c.status)).collect()
+    }
+
     #[test]
-    fn an_aurl_older_than_the_profile_requires_fails_the_check() {
-        let data = ProfileData::parse("min_aurl_version = \"1.2.0\"").unwrap();
-        let check = |running: Version| aurl_version("idp", &data, running).unwrap();
-        let old = check(Version::new(1, 1, 0));
-        assert_eq!(old.status, Status::Fail);
+    fn an_aurl_older_than_the_profile_requires_fails_the_check_and_stops() {
+        let unreadable = Err(ProfileError::InvalidField {
+            key: "client_secret".to_string(),
+            message: "has an unsupported source `vault`".to_string(),
+        });
+        let (checks, data) = read_profile(Ok(unsupported(unreadable)), Version::new(1, 1, 0));
+        assert_eq!(data, None);
         assert_eq!(
-            old.detail,
+            named(&checks),
+            vec![("profile", Status::Warn), ("aurl version", Status::Fail)]
+        );
+        assert!(checks[0].detail.contains("`vault`"), "{:?}", checks);
+        assert_eq!(
+            checks[1].detail,
             "profile `idp` requires aurl 1.2.0 or later (running 1.1.0)"
         );
-        assert_eq!(check(Version::new(1, 2, 0)).status, Status::Ok);
+
+        let readable = ProfileData::parse("min_aurl_version = \"1.2.0\"").unwrap();
+        let (checks, data) = read_profile(Ok(unsupported(Ok(readable))), Version::new(1, 1, 0));
+        assert_eq!(data, None);
+        assert_eq!(
+            named(&checks),
+            vec![("profile", Status::Ok), ("aurl version", Status::Fail)]
+        );
+    }
+
+    #[test]
+    fn a_supported_profile_is_read_and_its_minimum_version_is_shown_when_set() {
+        let data = ProfileData::parse("min_aurl_version = \"1.2.0\"").unwrap();
+        let (checks, read) = read_profile(
+            Ok(Inspection::Supported(data.clone())),
+            Version::new(1, 2, 0),
+        );
+        assert_eq!(read, Some(data));
+        assert_eq!(
+            named(&checks),
+            vec![("profile", Status::Ok), ("aurl version", Status::Ok)]
+        );
         let none = ProfileData::parse("").unwrap();
-        assert_eq!(aurl_version("idp", &none, Version::ZERO), None);
+        let (checks, _) = read_profile(Ok(Inspection::Supported(none)), Version::ZERO);
+        assert_eq!(named(&checks), vec![("profile", Status::Ok)]);
+        let (checks, read) = read_profile(Err(ProfileError::Syntax("x".into())), Version::ZERO);
+        assert_eq!(read, None);
+        assert_eq!(named(&checks), vec![("profile", Status::Fail)]);
     }
 
     #[test]

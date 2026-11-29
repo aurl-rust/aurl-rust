@@ -6,7 +6,9 @@ use serde_json::{Map, Value, json};
 
 use crate::cli::AppError;
 use crate::exec::ExecError;
+use crate::init::InitError;
 use crate::oauth2::{AccessTokenError, TokenState};
+use crate::profile::{NewerAurlRequired, ProfileError};
 use crate::request::{RequestError, TokenSource};
 use crate::session::Session;
 
@@ -74,7 +76,20 @@ pub fn error(e: &AppError) -> String {
     json!({ "error": error }).to_string()
 }
 
+fn newer_aurl_required(e: &AppError) -> Option<&NewerAurlRequired> {
+    match e {
+        AppError::Profile(ProfileError::RequiresNewerAurl(requirement))
+        | AppError::Init(InitError::Profile(ProfileError::RequiresNewerAurl(requirement))) => {
+            Some(requirement)
+        }
+        _ => None,
+    }
+}
+
 fn code(e: &AppError) -> &'static str {
+    if newer_aurl_required(e).is_some() {
+        return "aurl_too_old";
+    }
     match e {
         AppError::Paths(_) => "paths",
         AppError::Config(_) => "invalid_config",
@@ -97,6 +112,12 @@ fn code(e: &AppError) -> &'static str {
 }
 
 fn next_action(e: &AppError) -> Option<String> {
+    if let Some(requirement) = newer_aurl_required(e) {
+        return Some(format!(
+            "Install aurl {} or later, then retry. Do not remove `min_aurl_version` from the profile: the profile uses settings that this aurl does not understand.",
+            requirement.required
+        ));
+    }
     match e {
         AppError::RequestError(RequestError::OAuth(AccessTokenError::InteractionRequired(
             profile,
@@ -168,6 +189,33 @@ mod test {
                 .unwrap()
                 .contains("`aurl login dev`")
         );
+    }
+
+    #[test]
+    fn a_profile_for_a_newer_aurl_is_aurl_too_old_and_says_which_version_to_install() {
+        let requirement = || {
+            ProfileError::RequiresNewerAurl(NewerAurlRequired {
+                name: "dev".to_string(),
+                required: crate::version::Version::new(9, 1, 0),
+                running: crate::version::Version::new(1, 0, 0),
+            })
+        };
+        for e in [
+            AppError::Profile(requirement()),
+            AppError::Init(InitError::Profile(requirement())),
+        ] {
+            let out = parsed(&error(&e));
+            assert_eq!(out["error"]["code"], "aurl_too_old");
+            assert!(
+                out["error"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Install aurl 9.1.0 or later")
+            );
+        }
+        let other = parsed(&error(&AppError::Profile(ProfileError::Syntax("x".into()))));
+        assert_eq!(other["error"]["code"], "profile");
+        assert!(other["error"].get("next").is_none());
     }
 
     #[test]

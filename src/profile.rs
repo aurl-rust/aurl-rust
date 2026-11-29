@@ -16,21 +16,28 @@ use crate::version::Version;
 pub enum ProfileError {
     InvalidName(String),
     Exists(String),
-    NotFound {
-        name: String,
-        file: PathBuf,
-    },
+    NotFound { name: String, file: PathBuf },
     Io(String),
     Syntax(String),
-    InvalidField {
-        key: String,
-        message: String,
-    },
-    RequiresNewerAurl {
-        name: String,
-        required: Version,
-        running: Version,
-    },
+    InvalidField { key: String, message: String },
+    RequiresNewerAurl(NewerAurlRequired),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewerAurlRequired {
+    pub name: String,
+    pub required: Version,
+    pub running: Version,
+}
+
+impl Display for NewerAurlRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "profile `{}` requires aurl {} or later (running {})",
+            self.name, self.required, self.running
+        )
+    }
 }
 
 impl Display for ProfileError {
@@ -54,15 +61,7 @@ impl Display for ProfileError {
             ProfileError::InvalidField { key, message } => {
                 write!(f, "Invalid profile: `{}` {}", key, message)
             }
-            ProfileError::RequiresNewerAurl {
-                name,
-                required,
-                running,
-            } => write!(
-                f,
-                "profile `{}` requires aurl {} or later (running {})",
-                name, required, running
-            ),
+            ProfileError::RequiresNewerAurl(e) => write!(f, "{}", e),
         }
     }
 }
@@ -173,20 +172,49 @@ impl ProfileKey {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Inspection {
+    Supported(ProfileData),
+    Unsupported {
+        requirement: NewerAurlRequired,
+        data: Result<ProfileData, ProfileError>,
+    },
+}
+
 impl ProfileData {
+    #[cfg(test)]
     pub fn parse(text: &str) -> Result<ProfileData, ProfileError> {
-        let doc: DocumentMut = text
-            .parse()
-            .map_err(|e: toml_edit::TomlError| ProfileError::Syntax(e.to_string()))?;
+        ProfileData::from_document(&document(text)?)
+    }
+
+    fn parse_for(name: &str, text: &str, running: Version) -> Result<ProfileData, ProfileError> {
+        let doc = document(text)?;
+        match unmet_requirement(name, &doc, running)? {
+            Some(requirement) => Err(ProfileError::RequiresNewerAurl(requirement)),
+            None => ProfileData::from_document(&doc),
+        }
+    }
+
+    fn inspect(name: &str, text: &str, running: Version) -> Result<Inspection, ProfileError> {
+        let doc = document(text)?;
+        let unmet = unmet_requirement(name, &doc, running)?;
+        let data = ProfileData::from_document(&doc);
+        match unmet {
+            Some(requirement) => Ok(Inspection::Unsupported { requirement, data }),
+            None => data.map(Inspection::Supported),
+        }
+    }
+
+    fn from_document(doc: &DocumentMut) -> Result<ProfileData, ProfileError> {
         for (key, _) in doc.iter() {
             if !ProfileKey::ALL.iter().any(|k| k.as_str() == key) {
                 warn!("unknown key in the profile (ignored): {}", key);
             }
         }
-        let string = |key: ProfileKey| string_field(&doc, key);
-        let secret = |key: ProfileKey| secret_field(&doc, key);
+        let string = |key: ProfileKey| string_field(doc, key);
+        let secret = |key: ProfileKey| secret_field(doc, key);
         Ok(ProfileData {
-            min_aurl_version: version_field(&doc, ProfileKey::MinAurlVersion)?,
+            min_aurl_version: version_field(doc, ProfileKey::MinAurlVersion)?,
             auth_server: string(ProfileKey::AuthServer)?,
             grant_type: string(ProfileKey::GrantType)?,
             client_id: string(ProfileKey::ClientId)?,
@@ -202,24 +230,30 @@ impl ProfileData {
             default_user_agent: string(ProfileKey::DefaultUserAgent)?,
             default_auth_header_template: string(ProfileKey::DefaultAuthHeaderTemplate)?,
             redirect_policy: string(ProfileKey::RedirectPolicy)?,
-            redirect_allow: string_list_field(&doc, ProfileKey::RedirectAllow)?,
-            max_redirects: count_field(&doc, ProfileKey::MaxRedirects)?,
-            allowed_hosts: string_list_field(&doc, ProfileKey::AllowedHosts)?,
+            redirect_allow: string_list_field(doc, ProfileKey::RedirectAllow)?,
+            max_redirects: count_field(doc, ProfileKey::MaxRedirects)?,
+            allowed_hosts: string_list_field(doc, ProfileKey::AllowedHosts)?,
         })
     }
 }
 
-impl ProfileData {
-    pub fn check_aurl_version(&self, name: &str, running: Version) -> Result<(), ProfileError> {
-        match self.min_aurl_version {
-            Some(required) if running < required => Err(ProfileError::RequiresNewerAurl {
-                name: name.to_string(),
-                required,
-                running,
-            }),
-            _ => Ok(()),
-        }
-    }
+fn document(text: &str) -> Result<DocumentMut, ProfileError> {
+    text.parse()
+        .map_err(|e: toml_edit::TomlError| ProfileError::Syntax(e.to_string()))
+}
+
+fn unmet_requirement(
+    name: &str,
+    doc: &DocumentMut,
+    running: Version,
+) -> Result<Option<NewerAurlRequired>, ProfileError> {
+    Ok(version_field(doc, ProfileKey::MinAurlVersion)?
+        .filter(|required| running < *required)
+        .map(|required| NewerAurlRequired {
+            name: name.to_string(),
+            required,
+            running,
+        }))
 }
 
 fn version_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<Version>, ProfileError> {
@@ -427,11 +461,15 @@ fn apply(doc: &mut DocumentMut, changes: &[Change]) {
 
 pub struct ProfileStore {
     dir: PathBuf,
+    running: Version,
 }
 
 impl ProfileStore {
     pub fn new(dir: PathBuf) -> ProfileStore {
-        ProfileStore { dir }
+        ProfileStore {
+            dir,
+            running: Version::running(),
+        }
     }
 
     fn file(&self, name: &str) -> Result<PathBuf, ProfileError> {
@@ -441,16 +479,35 @@ impl ProfileStore {
         Ok(self.dir.join(format!("{}.toml", name)))
     }
 
-    pub fn read(&self, name: &str) -> Result<Option<ProfileData>, ProfileError> {
+    fn text(&self, name: &str) -> Result<String, ProfileError> {
         let file = self.file(name)?;
         match fs::read_to_string(&file) {
             Ok(text) => {
                 warn_if_others_can_access("profile", &file);
-                ProfileData::parse(&text).map(Some)
+                Ok(text)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ProfileError::NotFound {
+                name: name.to_string(),
+                file,
+            }),
             Err(e) => Err(ProfileError::Io(format!("{}: {}", file.display(), e))),
         }
+    }
+
+    pub fn read(&self, name: &str) -> Result<Option<ProfileData>, ProfileError> {
+        match self.require(name) {
+            Ok(data) => Ok(Some(data)),
+            Err(ProfileError::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn require(&self, name: &str) -> Result<ProfileData, ProfileError> {
+        ProfileData::parse_for(name, &self.text(name)?, self.running)
+    }
+
+    pub fn inspect(&self, name: &str) -> Result<Inspection, ProfileError> {
+        ProfileData::inspect(name, &self.text(name)?, self.running)
     }
 
     pub fn names(&self) -> Result<Vec<String>, ProfileError> {
@@ -486,14 +543,6 @@ impl ProfileStore {
         }
     }
 
-    pub fn require(&self, name: &str) -> Result<ProfileData, ProfileError> {
-        let file = self.file(name)?;
-        self.read(name)?.ok_or_else(|| ProfileError::NotFound {
-            name: name.to_string(),
-            file,
-        })
-    }
-
     pub fn create(&self, name: &str, header: &str, changes: &[Change]) -> Result<(), ProfileError> {
         let file = self.file(name)?;
         let mut doc = DocumentMut::new();
@@ -507,19 +556,10 @@ impl ProfileStore {
 
     pub fn update(&self, name: &str, changes: &[Change]) -> Result<(), ProfileError> {
         let file = self.file(name)?;
-        let text = fs::read_to_string(&file).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                ProfileError::NotFound {
-                    name: name.to_string(),
-                    file: file.clone(),
-                }
-            } else {
-                ProfileError::Io(format!("{}: {}", file.display(), e))
-            }
-        })?;
-        let mut doc: DocumentMut = text
-            .parse()
-            .map_err(|e: toml_edit::TomlError| ProfileError::Syntax(e.to_string()))?;
+        let mut doc = document(&self.text(name)?)?;
+        if let Some(requirement) = unmet_requirement(name, &doc, self.running)? {
+            return Err(ProfileError::RequiresNewerAurl(requirement));
+        }
         apply(&mut doc, changes);
         write_private_atomic(&file, &doc.to_string()).map_err(ProfileError::Io)
     }
@@ -751,17 +791,125 @@ mod test {
 
     #[test]
     fn a_profile_needs_an_aurl_that_is_at_least_the_minimum_version() {
-        let data = ProfileData::parse("min_aurl_version = \"1.2.0\"\n").unwrap();
-        let check = |running: Version| data.check_aurl_version("idp", running);
+        let text = "min_aurl_version = \"1.2.0\"\n";
+        let parse = |running: Version| ProfileData::parse_for("idp", text, running);
         assert_eq!(
-            check(Version::new(1, 1, 9)).unwrap_err().to_string(),
+            parse(Version::new(1, 1, 9)).unwrap_err().to_string(),
             "profile `idp` requires aurl 1.2.0 or later (running 1.1.9)"
         );
-        assert_eq!(check(Version::new(1, 2, 0)), Ok(()));
-        assert_eq!(check(Version::new(1, 2, 1)), Ok(()));
-        assert_eq!(check(Version::new(2, 0, 0)), Ok(()));
-        let none = ProfileData::parse("").unwrap();
-        assert_eq!(none.check_aurl_version("idp", Version::ZERO), Ok(()));
+        for running in [
+            Version::new(1, 2, 0),
+            Version::new(1, 2, 1),
+            Version::new(2, 0, 0),
+        ] {
+            assert_eq!(
+                parse(running).unwrap().min_aurl_version,
+                Some(Version::new(1, 2, 0))
+            );
+        }
+        assert!(ProfileData::parse_for("idp", "", Version::ZERO).is_ok());
+    }
+
+    const NEWER_THAN_ANY_KEY: [&str; 4] = [
+        "client_secret = { vault = { path = \"x\" } }",
+        "scopes = [\"a\", \"b\"]",
+        "max_redirects = -1",
+        "[client_id]\nfuture = 1",
+    ];
+
+    fn too_old(name: &str) -> ProfileError {
+        ProfileError::RequiresNewerAurl(NewerAurlRequired {
+            name: name.to_string(),
+            required: Version::new(1, 2, 0),
+            running: Version::new(1, 1, 0),
+        })
+    }
+
+    #[test]
+    fn an_unmet_minimum_version_is_reported_before_any_other_key_is_read() {
+        let old = Version::new(1, 1, 0);
+        for rest in NEWER_THAN_ANY_KEY {
+            let text = format!("min_aurl_version = \"1.2.0\"\n{}\n", rest);
+            assert_eq!(
+                ProfileData::parse_for("idp", &text, old),
+                Err(too_old("idp")),
+                "{}",
+                rest
+            );
+            let met = ProfileData::parse_for("idp", &text, Version::new(1, 2, 0));
+            assert!(
+                matches!(met, Err(ProfileError::InvalidField { .. })),
+                "{}: {:?}",
+                rest,
+                met
+            );
+        }
+        assert!(matches!(
+            ProfileData::parse_for("idp", "min_aurl_version = \"1.2\"\nscopes = [1]", old),
+            Err(ProfileError::InvalidField { key, .. }) if key == "min_aurl_version"
+        ));
+    }
+
+    #[test]
+    fn inspect_keeps_the_unmet_version_and_whatever_the_other_keys_parse_to() {
+        let old = Version::new(1, 1, 0);
+        let unreadable = format!("min_aurl_version = \"1.2.0\"\n{}", NEWER_THAN_ANY_KEY[0]);
+        match ProfileData::inspect("idp", &unreadable, old) {
+            Ok(Inspection::Unsupported {
+                requirement,
+                data: Err(ProfileError::InvalidField { key, .. }),
+            }) => {
+                assert_eq!(ProfileError::RequiresNewerAurl(requirement), too_old("idp"));
+                assert_eq!(key, "client_secret");
+            }
+            other => panic!("{:?}", other),
+        }
+        let readable = "min_aurl_version = \"1.2.0\"\nclient_id = \"cid\"";
+        match ProfileData::inspect("idp", readable, old) {
+            Ok(Inspection::Unsupported { data: Ok(data), .. }) => {
+                assert_eq!(data.client_id.as_deref(), Some("cid"))
+            }
+            other => panic!("{:?}", other),
+        }
+        let met = ProfileData::inspect("idp", readable, Version::new(1, 2, 0)).unwrap();
+        assert!(matches!(met, Inspection::Supported(_)), "{:?}", met);
+        assert!(matches!(
+            ProfileData::inspect("idp", &unreadable, Version::new(1, 2, 0)),
+            Err(ProfileError::InvalidField { .. })
+        ));
+    }
+
+    fn store_running(t: &TempStore, running: Version) -> ProfileStore {
+        ProfileStore {
+            dir: t.path(""),
+            running,
+        }
+    }
+
+    #[test]
+    fn every_read_of_the_store_but_inspect_refuses_a_profile_for_a_newer_aurl() {
+        let t = TempStore::new("store-min-version");
+        fs::create_dir_all(t.path("")).unwrap();
+        let text = format!("min_aurl_version = \"1.2.0\"\n{}\n", NEWER_THAN_ANY_KEY[1]);
+        fs::write(t.path("dev.toml"), &text).unwrap();
+        let store = store_running(&t, Version::new(1, 1, 0));
+        assert_eq!(store.require("dev"), Err(too_old("dev")));
+        assert_eq!(store.read("dev"), Err(too_old("dev")));
+        assert_eq!(
+            store.update("dev", &[Change::set(ProfileKey::ClientId, "b")]),
+            Err(too_old("dev"))
+        );
+        assert_eq!(fs::read_to_string(t.path("dev.toml")).unwrap(), text);
+        assert!(matches!(
+            store.inspect("dev"),
+            Ok(Inspection::Unsupported { data: Err(_), .. })
+        ));
+        assert_eq!(store.contains("dev"), Ok(true));
+        assert_eq!(store.names(), Ok(vec!["dev".to_string()]));
+        assert!(matches!(
+            store.inspect("nope"),
+            Err(ProfileError::NotFound { .. })
+        ));
     }
 
     #[test]
@@ -770,17 +918,18 @@ mod test {
         fs::create_dir_all(t.path("")).unwrap();
         fs::write(
             t.path("dev.toml"),
-            "min_aurl_version = \"9.0.0\" # needs a newer aurl\nclient_id = \"a\"\n",
+            "min_aurl_version = \"1.2.0\" # needs a newer aurl\nclient_id = \"a\"\n",
         )
         .unwrap();
-        t.store
+        let store = store_running(&t, Version::new(1, 2, 0));
+        store
             .update("dev", &[Change::set(ProfileKey::ClientId, "b")])
             .unwrap();
         let text = fs::read_to_string(t.path("dev.toml")).unwrap();
-        assert!(text.contains("min_aurl_version = \"9.0.0\" # needs a newer aurl"));
+        assert!(text.contains("min_aurl_version = \"1.2.0\" # needs a newer aurl"));
         assert_eq!(
-            t.store.require("dev").unwrap().min_aurl_version,
-            Some(Version::new(9, 0, 0))
+            store.require("dev").unwrap().min_aurl_version,
+            Some(Version::new(1, 2, 0))
         );
     }
 
@@ -1015,6 +1164,29 @@ mod test {
         #[test]
         fn parse_never_panics(text in "\\PC{0,200}") {
             let _ = ProfileData::parse(&text);
+        }
+
+        #[test]
+        fn an_unmet_minimum_version_wins_over_whatever_follows_it(
+            lines in prop::collection::vec(
+                prop_oneof![
+                    prop::sample::select(NEWER_THAN_ANY_KEY.to_vec()).prop_map(str::to_string),
+                    "[a-z_]{1,12} = (\"[a-z]{0,5}\"|-?[0-9]{1,3}|\\[[0-9, ]{0,6}\\]|\\{ [a-z]{1,5} = 1 \\})",
+                    "\\PC{0,30}",
+                ],
+                0..8,
+            ),
+        ) {
+            let text = format!("min_aurl_version = \"1.2.0\"\n{}", lines.join("\n"));
+            let result = ProfileData::parse_for("idp", &text, Version::new(1, 1, 0));
+            prop_assert!(
+                matches!(
+                    result,
+                    Err(ProfileError::RequiresNewerAurl(_)) | Err(ProfileError::Syntax(_))
+                ),
+                "{:?}",
+                result
+            );
         }
     }
 }

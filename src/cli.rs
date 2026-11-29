@@ -1183,6 +1183,105 @@ mod test {
         assert!(received.lock().unwrap().is_empty());
     }
 
+    #[cfg(unix)]
+    async fn run_with_secret_command(
+        name: &str,
+        script: &str,
+        extra: &str,
+        runs: usize,
+    ) -> (Vec<Result<Outcome, AppError>>, ReceivedRequests, usize) {
+        let (listener, base) = bind();
+        let received = serve_with(listener, |r| match r {
+            r if r.starts_with("POST /token ") => Reply::ok(TOKEN),
+            _ => Reply::ok("done"),
+        });
+        let (paths, dir) = profile_in(name, &base, vec![]);
+        cache_token_endpoint(&paths, &base, &format!("{}/token", base));
+        let marker = dir.path().join("ran");
+        let command = format!("echo x >> '{}'; {}", marker.display(), script);
+        let file = paths.profiles_dir().join("dev.toml");
+        let text = std::fs::read_to_string(&file).unwrap().replace(
+            "client_secret = \"s3cret\"",
+            &format!(
+                "client_secret = {{ cmd = [\"sh\", \"-c\", {}] }}",
+                toml_edit::Value::from(command)
+            ),
+        );
+        std::fs::write(&file, format!("{}{}\n", text, extra)).unwrap();
+        let mut results = Vec::new();
+        for _ in 0..runs {
+            let url = format!("{}/api", base);
+            let opts = Opts::try_parse_from(["aurl", "-p", "dev", "--timeout", "1", &url]).unwrap();
+            results.push(run_request(opts, &paths, clients()).await);
+        }
+        let times = std::fs::read_to_string(&marker).map_or(0, |t| t.lines().count());
+        (results, received, times)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_secret_command_runs_only_when_a_token_is_requested() {
+        let (results, received, times) =
+            run_with_secret_command("secret-cmd", "echo from-cmd", "", 2).await;
+
+        for result in results {
+            assert_eq!(result.unwrap().body, "done");
+        }
+        assert_eq!(times, 1);
+        assert_eq!(count(&received, "POST /token"), 1);
+        assert!(received.lock().unwrap()[0].contains("authorization: Basic YWJjOmZyb20tY21k\r\n"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unusable_secret_command_requests_no_token() {
+        for script in [
+            "echo from-cmd; exit 3",
+            "true",
+            "echo",
+            "printf 'from-cmd\\nmore\\n'",
+            "printf '\\377'",
+            "head -c 70000 /dev/zero | tr '\\0' a",
+            "sleep 30",
+        ] {
+            let started = std::time::Instant::now();
+            let (mut results, received, times) =
+                run_with_secret_command("secret-cmd-bad", script, "", 1).await;
+
+            let result = results.remove(0);
+            assert!(
+                matches!(
+                    result,
+                    Err(AppError::RequestError(RequestError::OAuth(
+                        AccessTokenError::Secret(_)
+                    )))
+                ),
+                "{}: {:?}",
+                script,
+                result
+            );
+            assert_eq!(times, 1, "{}", script);
+            assert!(received.lock().unwrap().is_empty(), "{}", script);
+            assert!(started.elapsed() < Duration::from_secs(20), "{}", script);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_host_runs_no_secret_command() {
+        let (mut results, received, times) = run_with_secret_command(
+            "secret-cmd-refused",
+            "echo from-cmd",
+            "allowed_hosts = [\"api.example.com\"]",
+            1,
+        )
+        .await;
+
+        assert!(results.remove(0).is_err());
+        assert_eq!(times, 0);
+        assert!(received.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn redirect_settings_come_from_the_profile() {
         let (listener, base) = bind();

@@ -29,7 +29,7 @@ pub struct Opts {
     /// Output mode (case insensitive). curl: print a curl command instead of sending. none: send the request and print the response body
     #[arg(long, default_value = "none")]
     pub output: Type,
-    /// Timeout in seconds for the token request and the API request
+    /// Timeout in seconds for the token request, the API request and each secret command
     #[arg(long, default_value = "30")]
     pub timeout: u64,
     /// Request URL

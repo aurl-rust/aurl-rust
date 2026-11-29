@@ -19,15 +19,14 @@ impl OAuth2Config {
         timeout: Duration,
         callback_port: Option<u16>,
     ) -> Result<AccessToken, AccessTokenError> {
-        let client_secret = self
-            .client_secret
-            .as_ref()
-            .map(|r| r.resolve_from_env())
-            .transpose()?;
+        let client_secret = match &self.client_secret {
+            Some(reference) => Some(reference.resolve_from_env(timeout).await?),
+            None => None,
+        };
         let client_secret = client_secret.as_ref();
         let req = match &self.grant {
             Grant::Password { username, password } => {
-                let password = password.resolve_from_env()?;
+                let password = password.resolve_from_env(timeout).await?;
                 self.token_request(http, client_secret).form(&[
                     ("grant_type", "password"),
                     ("scope", self.scopes.as_str()),

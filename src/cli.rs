@@ -14,7 +14,9 @@ use crate::oauth2::{
     AccessTokenError, CacheError, ConfigError, Endpoints, GrantType, OAuth2Config, TokenCache,
     needs_discovery,
 };
-use crate::options::{Command, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileOpts, StatusOpts};
+use crate::options::{
+    Command, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileOpts, SkillOpts, StatusOpts,
+};
 use crate::paths::{ConfigPaths, PathsError};
 use crate::profile::{ProfileData, ProfileError, ProfileStore};
 use crate::profile_view;
@@ -23,8 +25,10 @@ use crate::request::{Clients, Dispatcher, RequestError, Response, same_origin_re
 use crate::session::Session;
 use crate::settings::{
     InitSettings, LoginSettings, LogoutSettings, ProfileSettings, ProfileTask, Settings,
-    SettingsError, StatusSettings,
+    SettingsError, SkillSettings, SkillTask, StatusSettings,
 };
+use crate::skill::{self, Roots, SkillError};
+use crate::version;
 
 #[derive(Debug)]
 pub enum AppError {
@@ -32,6 +36,7 @@ pub enum AppError {
     Config(ConfigError),
     Profile(ProfileError),
     Init(InitError),
+    Skill(SkillError),
     Discovery(DiscoveryError),
     InvalidOption(SettingsError),
     TokenCache(CacheError),
@@ -45,6 +50,7 @@ impl Display for AppError {
             AppError::Config(e) => write!(f, "{}", e),
             AppError::Profile(e) => write!(f, "{}", e),
             AppError::Init(e) => write!(f, "{}", e),
+            AppError::Skill(e) => write!(f, "{}", e),
             AppError::Discovery(e) => write!(f, "{}", e),
             AppError::InvalidOption(e) => write!(f, "Invalid option: {}", e),
             AppError::TokenCache(e) => write!(f, "{}", e),
@@ -113,6 +119,7 @@ pub async fn execute(command: Command) -> Result<Outcome, AppError> {
         Command::Logout(opts) => execute_logout(opts).await,
         Command::Status(opts) => execute_status(opts).await,
         Command::Profile(opts) => execute_profile(opts).await,
+        Command::Skill(opts) => execute_skill(opts),
     }
 }
 
@@ -234,6 +241,28 @@ async fn execute_status(opts: StatusOpts) -> Result<Outcome, AppError> {
         sign_in_needed: session.sign_in_needed(),
         ..Outcome::completed(render(&session, settings.format))
     })
+}
+
+fn execute_skill(opts: SkillOpts) -> Result<Outcome, AppError> {
+    debug!("{:?}", opts);
+    let settings = SkillSettings::resolve(opts).map_err(AppError::InvalidOption)?;
+    let roots = || {
+        let project = std::env::current_dir()
+            .map_err(|e| AppError::Skill(SkillError::Io(format!("current directory: {}", e))))?;
+        Roots::resolve(|key| std::env::var(key).ok(), dirs::home_dir(), project)
+            .map_err(AppError::Skill)
+    };
+    let body = match settings.task {
+        SkillTask::Print => skill::SKILL.to_string(),
+        SkillTask::Path { targets } => skill::render_paths(&targets, &roots()?, settings.format),
+        SkillTask::Install { targets, force } => {
+            let version = version::number();
+            let installed =
+                skill::install(&targets, &roots()?, version, force).map_err(AppError::Skill)?;
+            skill::render_installed(&installed, version, settings.format)
+        }
+    };
+    Ok(Outcome::completed(body))
 }
 
 async fn execute_profile(opts: ProfileOpts) -> Result<Outcome, AppError> {

@@ -79,6 +79,7 @@ fn code(e: &AppError) -> &'static str {
         AppError::Config(_) => "invalid_config",
         AppError::Profile(_) => "profile",
         AppError::Init(_) => "init",
+        AppError::Skill(_) => "skill",
         AppError::Discovery(_) => "discovery_failed",
         AppError::InvalidOption(_) => "invalid_option",
         AppError::TokenCache(_) => "token_cache",

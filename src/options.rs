@@ -296,6 +296,70 @@ pub enum ProfileAction {
     },
 }
 
+#[derive(Parser, Debug)]
+#[command(
+    name = "aurl skill",
+    about = "Install the aurl skill for AI agents (Claude Code, Cursor)",
+    arg_required_else_help = true
+)]
+pub struct SkillOpts {
+    #[command(subcommand)]
+    pub action: SkillAction,
+    /// Print the result (and any error) as one JSON object on stdout
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Print debug logs (to stderr)
+    #[arg(short, long, global = true)]
+    pub verbose: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SkillAction {
+    /// Write the skill to the place where each agent looks for it. Nothing is written without --agent
+    Install {
+        #[command(flatten)]
+        target: SkillTargetArgs,
+        /// Replace a file that was not written by this version of aurl or was edited
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print the skill (SKILL.md) to stdout, to copy it by hand
+    Print,
+    /// Show where `install` writes
+    Path {
+        #[command(flatten)]
+        target: SkillTargetArgs,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct SkillTargetArgs {
+    /// Agent to write for. Can be repeated or comma separated
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        ignore_case = true,
+        value_name = "AGENT"
+    )]
+    pub agent: Vec<SkillAgent>,
+    /// user: your home directory. project: the current directory
+    #[arg(long, value_enum, default_value = "user", ignore_case = true)]
+    pub scope: SkillScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SkillAgent {
+    Claude,
+    Cursor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SkillScope {
+    User,
+    Project,
+}
+
 #[derive(Debug)]
 pub enum Command {
     Request(Opts),
@@ -304,6 +368,7 @@ pub enum Command {
     Logout(LogoutOpts),
     Status(StatusOpts),
     Profile(ProfileOpts),
+    Skill(SkillOpts),
 }
 
 impl Command {
@@ -315,6 +380,7 @@ impl Command {
             Command::Logout(opts) => opts.verbose,
             Command::Status(opts) => opts.verbose,
             Command::Profile(opts) => opts.verbose,
+            Command::Skill(opts) => opts.verbose,
         }
     }
 
@@ -326,6 +392,7 @@ impl Command {
             Command::Logout(opts) => opts.json,
             Command::Status(opts) => opts.json,
             Command::Profile(opts) => opts.json,
+            Command::Skill(opts) => opts.json,
         }
     }
 }
@@ -344,6 +411,7 @@ fn try_parse_command(args: Vec<String>) -> Result<Command, clap::Error> {
         Some("logout") => subcommand(args).map(Command::Logout),
         Some("status") => subcommand(args).map(Command::Status),
         Some("profile") => subcommand(args).map(Command::Profile),
+        Some("skill") => subcommand(args).map(Command::Skill),
         _ => Opts::try_parse_from(args).map(Command::Request),
     }
 }

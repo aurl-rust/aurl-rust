@@ -5,6 +5,28 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+### Breaking changes and how to move
+
+- **The command is `aurl`.** It was `aurl-rust`. Update your scripts and aliases. If you installed with `cargo install`, run `cargo uninstall aurl-rust` first, otherwise the old command stays. The crate, the repository and the release archive names are unchanged
+- **Profiles moved and changed format.** `~/.aurl/profiles` (INI) is no longer read and nothing is migrated. A profile is now one TOML file, `~/.config/aurl/profiles/<name>.toml` (`$XDG_CONFIG_HOME`, or `AURL_CONFIG_DIR`). Create it again with `aurl init`, or write it by hand (see the README). Delete `~/.aurl/` when you no longer need it: it holds your old client secrets and tokens in plain text
+- **Tokens and the metadata cache moved** to `~/.local/state/aurl/` (`$XDG_STATE_HOME`, or `AURL_STATE_DIR`). `~/.aurl/token/` is not read, so sign in again. A token file now carries a fingerprint of the profile (grant, user name, token endpoint, client id, scopes), and a file without one is ignored: editing a profile never reuses another client's token
+- A profile can name the server with `auth_server` (the OIDC `issuer`) instead of the endpoints; the endpoints come from the server's metadata. Explicit `auth_server_token_endpoint` / `auth_server_auth_endpoint` still win
+- `login`, `logout`, `status`, `init`, `profile` and `skill` as the first argument are commands, not URLs
+
+### Added
+
+- `aurl init --auth-server <URL>` creates or updates a profile from the server's metadata (RFC 8414, OpenID Connect discovery). Re-running it changes only the options you pass and keeps comments. If the cached endpoint stops working, aurl fetches the metadata again and retries once
+- `aurl init --preset auth0|entra|okta|keycloak|google|github` builds the server URL for a service (`--domain`, `--tenant`, `--realm`); GitHub has no metadata, so its endpoints are written into the profile
+- `aurl init --register` registers a client at the server (RFC 7591) and writes the issued `client_id`
+- `device_code` grant (RFC 8628) for machines that can not open a browser
+- Token requests ask for JSON (`Accept: application/json`), and an error returned with status 200 is reported as an authorization failure (GitHub-style servers)
+- `aurl profile list`, `show`, `validate` and `doctor`; `show` never prints a secret and `doctor` runs every check and exits with status 1 if one fails
+- `aurl skill install --agent claude,cursor`, `print` and `path`, and a Claude Code plugin (`/plugin marketplace add aurl-rust/aurl-rust`): a skill that tells AI agents how to use aurl and what they must never read
+- `client_secret` and `password` can be references: `{ env = "NAME" }`, or the output of a command, `{ cmd = ["program", "argument"] }`
+- `--json` (one JSON object on stdout for the result or the error, with `error.code` and `error.next`) and `--non-interactive` (never open a browser; exit with status 3 when a person must sign in)
+
+### Changed and fixed
+
 - Add `aurl login`, `aurl logout` and `aurl status`; `status` exits with 3 when a person must sign in, and the `auth_required` error points to `aurl login`
 - **Breaking:** `login`, `logout` and `status` as the first argument are commands, not URLs
 - Use the refresh token to renew an expired or rejected access token, so `authorization_code` does not open the browser again while the refresh token is accepted

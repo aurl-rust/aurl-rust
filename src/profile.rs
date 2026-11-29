@@ -9,15 +9,27 @@ use crate::fsutil::{
     CreateError, create_private_new, warn_if_others_can_access, write_private_atomic,
 };
 use crate::secret::{CommandLine, SecretRef};
+use crate::version::Version;
 
 #[derive(Debug, PartialEq)]
 pub enum ProfileError {
     InvalidName(String),
     Exists(String),
-    NotFound { name: String, file: PathBuf },
+    NotFound {
+        name: String,
+        file: PathBuf,
+    },
     Io(String),
     Syntax(String),
-    InvalidField { key: String, message: String },
+    InvalidField {
+        key: String,
+        message: String,
+    },
+    RequiresNewerAurl {
+        name: String,
+        required: Version,
+        running: Version,
+    },
 }
 
 impl Display for ProfileError {
@@ -41,6 +53,15 @@ impl Display for ProfileError {
             ProfileError::InvalidField { key, message } => {
                 write!(f, "Invalid profile: `{}` {}", key, message)
             }
+            ProfileError::RequiresNewerAurl {
+                name,
+                required,
+                running,
+            } => write!(
+                f,
+                "profile `{}` requires aurl {} or later (running {})",
+                name, required, running
+            ),
         }
     }
 }
@@ -59,6 +80,7 @@ pub fn is_valid_name(name: &str) -> bool {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProfileData {
+    pub min_aurl_version: Option<Version>,
     pub auth_server: Option<String>,
     pub grant_type: Option<String>,
     pub client_id: Option<String>,
@@ -81,6 +103,7 @@ pub struct ProfileData {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileKey {
+    MinAurlVersion,
     AuthServer,
     GrantType,
     ClientId,
@@ -102,7 +125,8 @@ pub enum ProfileKey {
 }
 
 impl ProfileKey {
-    pub const ALL: [ProfileKey; 18] = [
+    pub const ALL: [ProfileKey; 19] = [
+        ProfileKey::MinAurlVersion,
         ProfileKey::AuthServer,
         ProfileKey::GrantType,
         ProfileKey::ClientId,
@@ -125,6 +149,7 @@ impl ProfileKey {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            ProfileKey::MinAurlVersion => "min_aurl_version",
             ProfileKey::AuthServer => "auth_server",
             ProfileKey::GrantType => "grant_type",
             ProfileKey::ClientId => "client_id",
@@ -160,6 +185,7 @@ impl ProfileData {
         let string = |key: ProfileKey| string_field(&doc, key);
         let secret = |key: ProfileKey| secret_field(&doc, key);
         Ok(ProfileData {
+            min_aurl_version: version_field(&doc, ProfileKey::MinAurlVersion)?,
             auth_server: string(ProfileKey::AuthServer)?,
             grant_type: string(ProfileKey::GrantType)?,
             client_id: string(ProfileKey::ClientId)?,
@@ -180,6 +206,35 @@ impl ProfileData {
             allowed_hosts: string_list_field(&doc, ProfileKey::AllowedHosts)?,
         })
     }
+}
+
+impl ProfileData {
+    pub fn check_aurl_version(&self, name: &str, running: Version) -> Result<(), ProfileError> {
+        match self.min_aurl_version {
+            Some(required) if running < required => Err(ProfileError::RequiresNewerAurl {
+                name: name.to_string(),
+                required,
+                running,
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn version_field(doc: &DocumentMut, key: ProfileKey) -> Result<Option<Version>, ProfileError> {
+    let key = key.as_str();
+    let Some(item) = doc.get(key) else {
+        return Ok(None);
+    };
+    item.as_str()
+        .and_then(|text| text.parse().ok())
+        .map(Some)
+        .ok_or_else(|| {
+            invalid(
+                key,
+                "must be a string of three decimal numbers such as \"1.2.0\" (no pre-release or build part)",
+            )
+        })
 }
 
 fn invalid(key: &str, message: &str) -> ProfileError {
@@ -639,6 +694,68 @@ mod test {
             ProfileData::parse("this is not toml"),
             Err(ProfileError::Syntax(_))
         ));
+    }
+
+    #[test]
+    fn parse_reads_the_minimum_aurl_version() {
+        let data = ProfileData::parse("min_aurl_version = \"1.2.0\"\n").unwrap();
+        assert_eq!(data.min_aurl_version, Some(Version::new(1, 2, 0)));
+        assert_eq!(ProfileData::parse("").unwrap().min_aurl_version, None);
+    }
+
+    #[test]
+    fn parse_rejects_a_minimum_aurl_version_that_is_not_three_numbers() {
+        for text in [
+            "min_aurl_version = 1",
+            "min_aurl_version = 1.2",
+            "min_aurl_version = \"1.2\"",
+            "min_aurl_version = \"1.2.0-rc.1\"",
+            "min_aurl_version = \"1.2.0+b\"",
+            "min_aurl_version = \"v1.2.0\"",
+            "min_aurl_version = \"\"",
+        ] {
+            match ProfileData::parse(text) {
+                Err(ProfileError::InvalidField { key, .. }) => {
+                    assert_eq!(key, "min_aurl_version", "{}", text)
+                }
+                other => panic!("{}: {:?}", text, other),
+            }
+        }
+    }
+
+    #[test]
+    fn a_profile_needs_an_aurl_that_is_at_least_the_minimum_version() {
+        let data = ProfileData::parse("min_aurl_version = \"1.2.0\"\n").unwrap();
+        let check = |running: Version| data.check_aurl_version("idp", running);
+        assert_eq!(
+            check(Version::new(1, 1, 9)).unwrap_err().to_string(),
+            "profile `idp` requires aurl 1.2.0 or later (running 1.1.9)"
+        );
+        assert_eq!(check(Version::new(1, 2, 0)), Ok(()));
+        assert_eq!(check(Version::new(1, 2, 1)), Ok(()));
+        assert_eq!(check(Version::new(2, 0, 0)), Ok(()));
+        let none = ProfileData::parse("").unwrap();
+        assert_eq!(none.check_aurl_version("idp", Version::ZERO), Ok(()));
+    }
+
+    #[test]
+    fn update_keeps_the_minimum_aurl_version() {
+        let t = TempStore::new("update-min-version");
+        fs::create_dir_all(t.path("")).unwrap();
+        fs::write(
+            t.path("dev.toml"),
+            "min_aurl_version = \"9.0.0\" # needs a newer aurl\nclient_id = \"a\"\n",
+        )
+        .unwrap();
+        t.store
+            .update("dev", &[Change::set(ProfileKey::ClientId, "b")])
+            .unwrap();
+        let text = fs::read_to_string(t.path("dev.toml")).unwrap();
+        assert!(text.contains("min_aurl_version = \"9.0.0\" # needs a newer aurl"));
+        assert_eq!(
+            t.store.require("dev").unwrap().min_aurl_version,
+            Some(Version::new(9, 0, 0))
+        );
     }
 
     #[test]

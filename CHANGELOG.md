@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Add `min_aurl_version = "X.Y.Z"` to the profile. An older aurl refuses to use the profile instead of ignoring keys it does not know. Only versions that include this key honor it: 1.0.1 and earlier ignore it
+
 ## [1.0.1] - 2026-11-29
 
 - Add `aurl --version` (and `-V`), which prints `aurl <version>`

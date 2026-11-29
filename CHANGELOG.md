@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ## [Unreleased]
 
+- Add `aurl --version` (and `-V`), which prints `aurl <version>`
+
+## [1.0.0] - 2026-11-29
+
 ### Breaking changes and how to move
 
 - **The command is `aurl`.** It was `aurl-rust`. Update your scripts and aliases. If you installed with `cargo install`, run `cargo uninstall aurl-rust` first, otherwise the old command stays. The crate, the repository and the release archive names are unchanged

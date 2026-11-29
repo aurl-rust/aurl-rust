@@ -7,6 +7,8 @@ use reqwest::Method;
 
 #[derive(Parser)]
 #[command(
+    name = "aurl",
+    version,
     arg_required_else_help = true,
     after_help = "To create a profile from an authorization server's metadata, run `aurl init --help`. To sign in, sign out or check a token, run `aurl login --help`, `aurl logout --help` or `aurl status --help`."
 )]
@@ -562,6 +564,20 @@ mod test {
             Ok(Command::Profile(ProfileOpts { verbose: true, .. }))
         ));
         assert!(command(&["aurl", "profile"]).is_err());
+    }
+
+    #[test]
+    fn version_prints_the_command_name_and_the_crate_version() {
+        for flag in ["--version", "-V"] {
+            let Err(e) = try_parse_command(vec!["aurl".to_string(), flag.to_string()]) else {
+                panic!("{} must not be a request", flag);
+            };
+            assert_eq!(e.kind(), clap::error::ErrorKind::DisplayVersion);
+            assert_eq!(
+                e.to_string().trim(),
+                format!("aurl {}", env!("CARGO_PKG_VERSION"))
+            );
+        }
     }
 
     #[test]

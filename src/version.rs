@@ -1,4 +1,7 @@
+pub fn number() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 pub fn name() -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    format!("aurl-rust {:}", version)
+    format!("aurl-rust {:}", number())
 }

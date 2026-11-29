@@ -28,6 +28,7 @@ mod request;
 mod secret;
 mod session;
 mod settings;
+mod skill;
 #[cfg(test)]
 mod test_support;
 mod version;

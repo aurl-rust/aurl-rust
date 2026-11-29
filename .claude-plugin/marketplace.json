@@ -1,0 +1,11 @@
+{
+  "name": "aurl",
+  "owner": { "name": "aurl-rust" },
+  "plugins": [
+    {
+      "name": "aurl",
+      "source": "./",
+      "description": "Call OAuth2-protected HTTP APIs with aurl"
+    }
+  ]
+}

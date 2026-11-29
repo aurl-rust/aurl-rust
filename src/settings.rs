@@ -51,6 +51,15 @@
 //! | `--json`                | `format`        | `cli`・`main`（`report`）        |
 //! | `-v, --verbose`         | （`main` でロガーに渡す） | ロガー                 |
 //!
+//! `aurl skill` のオプションは [`SkillSettings::resolve`] で変換する。
+//!
+//! | オプション                 | 設定                      | 使う場所                               |
+//! |----------------------------|---------------------------|----------------------------------------|
+//! | `install` / `print` / `path` | `task`                  | `cli::execute_skill`                   |
+//! | `--agent` / `--scope`      | `task.targets`            | `skill::skill_file`                    |
+//! | `--force`                  | `task.force`              | `skill::install`                       |
+//! | `--json`                   | `format`                  | `cli`・`main`（`report`）              |
+//!
 //! プロファイルから取り込む既定値: `default_user_agent`（→ User-Agent）、
 //! `default_content_type`（→ Content-Type）、`default_auth_header_template`（→ 認証ヘッダー）、
 //! `redirect_policy`・`redirect_allow`・`max_redirects`（→ `redirect`）。
@@ -69,7 +78,8 @@ use crate::host_pattern::HostPatternError;
 use crate::oauth2::{GrantType, OAuth2Config, RedirectDefaults};
 use crate::options::{
     FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, PresetService, ProfileAction,
-    ProfileArgs, ProfileOpts, StatusOpts,
+    ProfileArgs, ProfileOpts, SkillAction, SkillAgent, SkillOpts, SkillScope, SkillTargetArgs,
+    StatusOpts,
 };
 use crate::output::Type as OutputMode;
 use crate::preset::{FixedServer, Preset, PresetArgs, PresetTarget};
@@ -79,6 +89,7 @@ use crate::report::Format;
 use crate::request::{
     AllowedHosts, AuthHeaderTemplate, DEFAULT_MAX_REDIRECTS, RedirectPolicy, RedirectScope,
 };
+use crate::skill::{Agent, Scope, Target};
 use crate::version;
 
 #[derive(Debug)]
@@ -135,6 +146,7 @@ pub enum SettingsError {
     InvalidAllowedHosts(String),
     Profile(ProfileError),
     Init(String),
+    Skill(String),
 }
 
 impl Display for SettingsError {
@@ -148,6 +160,7 @@ impl Display for SettingsError {
             SettingsError::InvalidAllowedHosts(s) => write!(f, "Invalid `allowed_hosts`. {}", s),
             SettingsError::Profile(e) => write!(f, "{}", e),
             SettingsError::Init(s) => write!(f, "{}", s),
+            SettingsError::Skill(s) => write!(f, "{}", s),
         }
     }
 }
@@ -379,6 +392,62 @@ fn profile_name(target: ProfileArgs) -> Result<String, SettingsError> {
 
 fn format_of(json: bool) -> Format {
     if json { Format::Json } else { Format::Plain }
+}
+
+#[derive(Debug)]
+pub enum SkillTask {
+    Install { targets: Vec<Target>, force: bool },
+    Print,
+    Path { targets: Vec<Target> },
+}
+
+#[derive(Debug)]
+pub struct SkillSettings {
+    pub task: SkillTask,
+    pub format: Format,
+}
+
+impl SkillSettings {
+    pub fn resolve(opts: SkillOpts) -> Result<SkillSettings, SettingsError> {
+        let task = match opts.action {
+            SkillAction::Install { target, force } => SkillTask::Install {
+                targets: skill_targets(target)?,
+                force,
+            },
+            SkillAction::Print => SkillTask::Print,
+            SkillAction::Path { target } => SkillTask::Path {
+                targets: skill_targets(target)?,
+            },
+        };
+        Ok(SkillSettings {
+            task,
+            format: format_of(opts.json),
+        })
+    }
+}
+
+fn skill_targets(args: SkillTargetArgs) -> Result<Vec<Target>, SettingsError> {
+    if args.agent.is_empty() {
+        return Err(SettingsError::Skill(
+            "pass --agent claude and/or --agent cursor (aurl writes no files in your home directory unless you choose an agent)".to_string(),
+        ));
+    }
+    let scope = match args.scope {
+        SkillScope::User => Scope::User,
+        SkillScope::Project => Scope::Project,
+    };
+    let mut targets: Vec<Target> = Vec::new();
+    for agent in args.agent {
+        let agent = match agent {
+            SkillAgent::Claude => Agent::Claude,
+            SkillAgent::Cursor => Agent::Cursor,
+        };
+        let target = Target { agent, scope };
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    Ok(targets)
 }
 
 fn preset_of(service: PresetService) -> Preset {
@@ -931,6 +1000,53 @@ mod test {
         assert!(error.contains("--realm needs --preset"), "{}", error);
         let error = init_with(&["--preset", "entra"]).unwrap_err().to_string();
         assert!(error.contains("--tenant"), "{}", error);
+    }
+
+    fn skill(args: &[&str]) -> Result<SkillSettings, SettingsError> {
+        let mut argv = vec!["aurl skill"];
+        argv.extend_from_slice(args);
+        SkillSettings::resolve(SkillOpts::try_parse_from(argv).unwrap())
+    }
+
+    #[test]
+    fn skill_install_writes_nothing_without_an_agent() {
+        let error = skill(&["install"]).unwrap_err().to_string();
+        assert!(error.contains("--agent"), "{}", error);
+        assert!(skill(&["path", "--scope", "project"]).is_err());
+        assert!(matches!(skill(&["print"]).unwrap().task, SkillTask::Print));
+    }
+
+    #[test]
+    fn skill_agents_can_be_repeated_or_comma_separated_without_duplicates() {
+        let SkillTask::Install { targets, force } = skill(&[
+            "install",
+            "--agent",
+            "claude,cursor",
+            "--agent",
+            "claude",
+            "--scope",
+            "project",
+            "--force",
+        ])
+        .unwrap()
+        .task
+        else {
+            panic!("expected install");
+        };
+        assert!(force);
+        assert_eq!(
+            targets,
+            vec![
+                Target {
+                    agent: Agent::Claude,
+                    scope: Scope::Project
+                },
+                Target {
+                    agent: Agent::Cursor,
+                    scope: Scope::Project
+                },
+            ]
+        );
     }
 
     #[test]

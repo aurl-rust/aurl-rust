@@ -21,6 +21,28 @@ The command is `aurl`.
 
 > **Breaking change.** Up to 0.1.3 the command was `aurl-rust`: update your scripts and aliases. If you installed it with `cargo install`, run `cargo uninstall aurl-rust` before installing again, otherwise the old command stays. The releases up to 0.1.3 contain the old name. The Go [aurl](https://github.com/classmethod/aurl) also installs an `aurl` command; if you have both, the one that comes first in `PATH` runs.
 
+## Agent skill
+
+A skill (`SKILL.md`) tells AI agents how to call OAuth2-protected APIs with aurl, and what they must never read or print (the profile directory and the token cache).
+
+Claude Code, as a plugin:
+
+```
+/plugin marketplace add aurl-rust/aurl-rust
+/plugin install aurl@aurl
+```
+
+Claude Code and Cursor, from the binary (needed after `cargo install` or `mise`, which can not run a script on install):
+
+```
+$ aurl skill install --agent claude,cursor            # your home directory: ~/.claude/skills/aurl/ and ~/.cursor/skills/aurl/
+$ aurl skill install --agent claude --scope project   # the current directory: ./.claude/skills/aurl/
+$ aurl skill path --agent cursor                      # where it would write
+$ aurl skill print                                    # the skill on stdout, to copy by hand
+```
+
+`install` writes nothing unless you give `--agent`. Run it again after you update aurl: a file that an older aurl wrote is replaced, a file that is already current is left alone, and any other file (your own, or an edited copy) is kept and reported unless you pass `--force`. Plugin users get updates with the plugin. `AURL_AGENT_HOME` replaces the home directory.
+
 ## Usage
 
 ```

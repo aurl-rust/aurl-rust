@@ -17,6 +17,15 @@ $ cargo install --git https://github.com/cm-kazup0n/aurl-rust.git --locked
 
 installing with `--locked` is recommended.
 
+or with [mise](https://mise.jdx.dev/) (v1.0.0 and later; macOS x86_64 and arm64, Linux x86_64, Windows x86_64):
+
+```
+$ mise use -g github:aurl-rust/aurl-rust
+$ mise use -g github:aurl-rust/aurl-rust@1.0.0    # a version
+```
+
+mise downloads the release archive for your OS (`aurl-rust-<target>.zip`, which holds only the `aurl` command). The releases before 1.0.0 have other file names, a macOS build only and the command `aurl-rust`, so a version older than 1.0.0 does not work. `mise` can not run a script on install, so write the agent skill yourself: see [Agent skill](#agent-skill).
+
 The command is `aurl`.
 
 > **Breaking change.** Up to 0.1.3 the command was `aurl-rust`: update your scripts and aliases. If you installed it with `cargo install`, run `cargo uninstall aurl-rust` before installing again, otherwise the old command stays. The releases up to 0.1.3 contain the old name. The Go [aurl](https://github.com/classmethod/aurl) also installs an `aurl` command; if you have both, the one that comes first in `PATH` runs.

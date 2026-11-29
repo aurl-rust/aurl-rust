@@ -58,6 +58,15 @@ pub struct Opts {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PresetService {
+    Auth0,
+    Entra,
+    Okta,
+    Keycloak,
+    Google,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum FollowRedirects {
     SameOrigin,
     SameHost,
@@ -117,8 +126,26 @@ impl Debug for Opts {
 )]
 pub struct InitOpts {
     /// URL of the authorization server (the `issuer` of OpenID Connect), without `/.well-known/...`
-    #[arg(long, alias = "issuer", value_name = "URL")]
-    pub auth_server: String,
+    #[arg(
+        long,
+        alias = "issuer",
+        value_name = "URL",
+        required_unless_present = "preset",
+        conflicts_with = "preset"
+    )]
+    pub auth_server: Option<String>,
+    /// Build the authorization server URL for a service instead of passing --auth-server
+    #[arg(long, value_enum, ignore_case = true, value_name = "SERVICE")]
+    pub preset: Option<PresetService>,
+    /// Host name (or http(s) URL) of the server, for --preset auth0, okta and keycloak
+    #[arg(long, value_name = "HOST")]
+    pub domain: Option<String>,
+    /// Tenant id, domain or `common`, for --preset entra
+    #[arg(long, value_name = "TENANT")]
+    pub tenant: Option<String>,
+    /// Realm name, for --preset keycloak
+    #[arg(long, value_name = "REALM")]
+    pub realm: Option<String>,
     /// Profile name to create or update
     #[arg(short, long, default_value = "default")]
     pub profile: String,
@@ -443,7 +470,7 @@ mod test {
         ]) else {
             panic!("expected init");
         };
-        assert_eq!(init.auth_server, "https://idp.example.com");
+        assert_eq!(init.auth_server.as_deref(), Some("https://idp.example.com"));
         assert_eq!(init.profile, "dev");
         assert_eq!(init.client_id.as_deref(), Some("abc"));
         assert_eq!(init.timeout, 30);

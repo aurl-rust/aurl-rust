@@ -18,6 +18,7 @@ mod oauth2;
 mod options;
 mod output;
 mod paths;
+mod preset;
 mod profile;
 mod profile_view;
 mod redact;

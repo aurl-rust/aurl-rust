@@ -21,6 +21,7 @@
 //! | オプション                 | 設定                      | 使う場所                               |
 //! |----------------------------|---------------------------|----------------------------------------|
 //! | `--auth-server`（`--issuer`）| `auth_server`           | ディスカバリ・プロファイルの `auth_server` |
+//! | `--preset` / `--domain` / `--tenant` / `--realm` | `auth_server`（`preset::Preset` が組み立てる） | 同上 |
 //! | `-p, --profile`            | `profile`                 | 作成・更新するプロファイル             |
 //! | `--client-id`              | `client_id`               | プロファイルの `client_id`             |
 //! | `--grant`                  | `grant`                   | プロファイルの `grant_type`            |
@@ -66,10 +67,11 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGE
 use crate::host_pattern::HostPatternError;
 use crate::oauth2::{GrantType, OAuth2Config, RedirectDefaults};
 use crate::options::{
-    FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, ProfileAction, ProfileArgs,
-    ProfileOpts, StatusOpts,
+    FollowRedirects, InitOpts, LoginOpts, LogoutOpts, Opts, PresetService, ProfileAction,
+    ProfileArgs, ProfileOpts, StatusOpts,
 };
 use crate::output::Type as OutputMode;
+use crate::preset::{Preset, PresetArgs};
 use crate::profile::{ProfileError, is_valid_name};
 use crate::redact::{ByteCount, RedactedHeaders, redact_argument, redact_url_str};
 use crate::report::Format;
@@ -240,9 +242,23 @@ impl InitSettings {
             (None, true) => Some(SecretInput::Stdin),
             (None, false) => None,
         };
+        let auth_server = match (opts.auth_server, opts.preset) {
+            (Some(url), None) => {
+                reject_preset_options(&opts.domain, &opts.tenant, &opts.realm)?;
+                required("--auth-server", url)?
+            }
+            (None, Some(service)) => preset_of(service)
+                .auth_server(&PresetArgs {
+                    domain: opts.domain,
+                    tenant: opts.tenant,
+                    realm: opts.realm,
+                })
+                .map_err(SettingsError::Init)?,
+            _ => return Err(invalid_init("pass --auth-server or --preset")),
+        };
         Ok(InitSettings {
             profile: opts.profile,
-            auth_server: required("--auth-server", opts.auth_server)?,
+            auth_server,
             client_id: non_empty("--client-id", opts.client_id)?,
             grant,
             scopes: non_empty("--scopes", opts.scopes)?,
@@ -354,6 +370,33 @@ fn profile_name(target: ProfileArgs) -> Result<String, SettingsError> {
 
 fn format_of(json: bool) -> Format {
     if json { Format::Json } else { Format::Plain }
+}
+
+fn preset_of(service: PresetService) -> Preset {
+    match service {
+        PresetService::Auth0 => Preset::Auth0,
+        PresetService::Entra => Preset::Entra,
+        PresetService::Okta => Preset::Okta,
+        PresetService::Keycloak => Preset::Keycloak,
+        PresetService::Google => Preset::Google,
+    }
+}
+
+fn reject_preset_options(
+    domain: &Option<String>,
+    tenant: &Option<String>,
+    realm: &Option<String>,
+) -> Result<(), SettingsError> {
+    for (option, value) in [
+        ("--domain", domain),
+        ("--tenant", tenant),
+        ("--realm", realm),
+    ] {
+        if value.is_some() {
+            return Err(invalid_init(&format!("{} needs --preset", option)));
+        }
+    }
+    Ok(())
 }
 
 fn invalid_init(message: &str) -> SettingsError {
@@ -837,6 +880,47 @@ mod test {
         let mut argv = vec!["aurl init", "--auth-server", "https://idp.example.com"];
         argv.extend_from_slice(args);
         InitSettings::resolve(InitOpts::try_parse_from(argv).unwrap())
+    }
+
+    fn init_with(args: &[&str]) -> Result<InitSettings, SettingsError> {
+        let mut argv = vec!["aurl init"];
+        argv.extend_from_slice(args);
+        InitSettings::resolve(InitOpts::try_parse_from(argv).unwrap())
+    }
+
+    #[test]
+    fn a_preset_builds_the_auth_server() {
+        let s = init_with(&[
+            "--preset",
+            "keycloak",
+            "--domain",
+            "kc.example.com",
+            "--realm",
+            "foo",
+        ])
+        .unwrap();
+        assert_eq!(s.auth_server, "https://kc.example.com/realms/foo");
+        let s = init_with(&["--preset", "google"]).unwrap();
+        assert_eq!(s.auth_server, "https://accounts.google.com");
+    }
+
+    #[test]
+    fn a_preset_and_an_auth_server_exclude_each_other_and_one_is_required() {
+        assert!(
+            InitOpts::try_parse_from([
+                "aurl init",
+                "--preset",
+                "google",
+                "--auth-server",
+                "https://x"
+            ])
+            .is_err()
+        );
+        assert!(InitOpts::try_parse_from(["aurl init", "-p", "dev"]).is_err());
+        let error = init(&["--realm", "foo"]).unwrap_err().to_string();
+        assert!(error.contains("--realm needs --preset"), "{}", error);
+        let error = init_with(&["--preset", "entra"]).unwrap_err().to_string();
+        assert!(error.contains("--tenant"), "{}", error);
     }
 
     #[test]

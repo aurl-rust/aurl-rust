@@ -9,6 +9,8 @@ use crate::secret::SecretRef;
 use crate::session::Session;
 use crate::version::Version;
 
+pub mod probe;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Status {
     Ok,
@@ -81,52 +83,53 @@ pub fn server_support(grant: GrantType, metadata: &AuthServerMetadata) -> Vec<Ch
 pub fn secret_available(
     name: &'static str,
     secret: Option<&SecretRef>,
-    env_is_set: impl Fn(&str) -> bool,
-    keychain: Option<&Presence>,
+    observed: Option<Presence>,
 ) -> Check {
-    match secret {
-        None => Check::new(name, Status::Ok, "not set"),
-        Some(SecretRef::Literal(_)) => Check::new(name, Status::Ok, "stored in the profile"),
-        Some(SecretRef::Env(var)) if env_is_set(var) => Check::new(
-            name,
-            Status::Ok,
-            format!("environment variable {} is set", var),
-        ),
-        Some(SecretRef::Env(var)) => Check::new(
-            name,
-            Status::Fail,
-            format!("environment variable {} is not set", var),
-        ),
-        Some(SecretRef::Keychain(item)) => match keychain {
-            Some(Presence::Present) => {
-                Check::new(name, Status::Ok, format!("keychain item {} exists", item))
-            }
-            Some(Presence::Missing) => Check::new(
-                name,
-                Status::Fail,
-                format!(
-                    "keychain item {} was not found. {}",
-                    item,
-                    registration_hint(item)
-                ),
-            ),
-            Some(Presence::Unknown(reason)) => Check::new(
-                name,
-                Status::Warn,
-                format!("not checked: keychain item {} ({})", item, reason),
-            ),
-            None => Check::new(
-                name,
-                Status::Warn,
-                format!("not checked: keychain item {}", item),
-            ),
-        },
-        Some(SecretRef::Command(line)) => Check::new(
+    match (secret, observed) {
+        (None, _) => Check::new(name, Status::Ok, "not set"),
+        (Some(SecretRef::Literal(_)), _) => Check::new(name, Status::Ok, "stored in the profile"),
+        (Some(SecretRef::Command(line)), _) => Check::new(
             name,
             Status::Ok,
             format!("read by running {} when needed", line.program()),
         ),
+        (Some(SecretRef::Env(var)), Some(Presence::Present)) => Check::new(
+            name,
+            Status::Ok,
+            format!("environment variable {} is set", var),
+        ),
+        (Some(SecretRef::Env(var)), Some(Presence::Missing)) => Check::new(
+            name,
+            Status::Fail,
+            format!("environment variable {} is not set", var),
+        ),
+        (Some(SecretRef::Env(var)), unconfirmed) => {
+            not_checked(name, format!("environment variable {}", var), unconfirmed)
+        }
+        (Some(SecretRef::Keychain(item)), Some(Presence::Present)) => {
+            Check::new(name, Status::Ok, format!("keychain item {} exists", item))
+        }
+        (Some(SecretRef::Keychain(item)), Some(Presence::Missing)) => Check::new(
+            name,
+            Status::Fail,
+            format!(
+                "keychain item {} was not found. {}",
+                item,
+                registration_hint(item)
+            ),
+        ),
+        (Some(SecretRef::Keychain(item)), unconfirmed) => {
+            not_checked(name, format!("keychain item {}", item), unconfirmed)
+        }
     }
+}
+
+fn not_checked(name: &'static str, source: String, observed: Option<Presence>) -> Check {
+    let detail = match observed {
+        Some(Presence::Unknown(reason)) => format!("not checked: {} ({})", source, reason),
+        _ => format!("not checked: {}", source),
+    };
+    Check::new(name, Status::Warn, detail)
 }
 
 pub fn read_profile(
@@ -256,12 +259,12 @@ mod test {
     #[test]
     fn a_secret_variable_that_is_not_set_fails_without_showing_any_value() {
         let secret = SecretRef::Env("IDP_SECRET".to_string());
-        let missing = secret_available("client_secret", Some(&secret), |_| false, None);
+        let missing = secret_available("client_secret", Some(&secret), Some(Presence::Missing));
         assert_eq!(missing.status, Status::Fail);
-        let set = secret_available("client_secret", Some(&secret), |v| v == "IDP_SECRET", None);
+        let set = secret_available("client_secret", Some(&secret), Some(Presence::Present));
         assert_eq!(set.status, Status::Ok);
         let literal = SecretRef::Literal("SECRET-literal".to_string());
-        let check = secret_available("client_secret", Some(&literal), |_| false, None);
+        let check = secret_available("client_secret", Some(&literal), None);
         assert!(!check.detail.contains("SECRET-literal"));
     }
 
@@ -332,7 +335,7 @@ mod test {
         let item = KeychainItem::new("aurl", "idp").unwrap();
         let secret = SecretRef::Keychain(item);
         let status = |presence: Option<Presence>| {
-            secret_available("client_secret", Some(&secret), |_| false, presence.as_ref()).status
+            secret_available("client_secret", Some(&secret), presence).status
         };
         assert_eq!(status(Some(Presence::Present)), Status::Ok);
         assert_eq!(status(Some(Presence::Missing)), Status::Fail);
@@ -341,12 +344,7 @@ mod test {
             Status::Warn
         );
         assert_eq!(status(None), Status::Warn);
-        let missing = secret_available(
-            "client_secret",
-            Some(&secret),
-            |_| false,
-            Some(&Presence::Missing),
-        );
+        let missing = secret_available("client_secret", Some(&secret), Some(Presence::Missing));
         assert!(missing.detail.contains("`aurl`") && missing.detail.contains("`idp`"));
     }
 

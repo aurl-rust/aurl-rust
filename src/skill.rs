@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::fsutil::write_private_atomic;
 use crate::report::Format;
 
-pub const SKILL: &str = include_str!("../skills/aurl/SKILL.md");
+pub const SKILL: &str = include_str!("../plugins/aurl/skills/aurl/SKILL.md");
 pub const AGENT_HOME_ENV: &str = "AURL_AGENT_HOME";
 const MARKER_PREFIX: &str = "<!-- aurl-skill-version: ";
 const MARKER_SUFFIX: &str = " -->";
@@ -321,7 +321,8 @@ mod test {
     #[test]
     fn the_plugin_version_is_the_crate_version() {
         let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../.claude-plugin/plugin.json")).unwrap();
+            serde_json::from_str(include_str!("../plugins/aurl/.claude-plugin/plugin.json"))
+                .unwrap();
         assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     }
 

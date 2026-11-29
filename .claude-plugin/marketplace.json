@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "aurl",
-      "source": "./",
+      "source": "./plugins/aurl",
       "description": "Call OAuth2-protected HTTP APIs with aurl"
     }
   ]

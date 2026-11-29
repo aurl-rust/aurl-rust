@@ -376,7 +376,9 @@ security add-generic-password -s aurl -a idp -w   # no value after -w: it asks f
 client_secret = { cmd = ["security", "find-generic-password", "-s", "aurl", "-a", "idp", "-w"] }
 ```
 
-Why `security` and not a program of aurl's own: the Keychain remembers which program may read an item by its code signature. A program with another signature is asked about again, and "Always Allow" lasts only while the signature stays the same. The release binaries of aurl are not signed with an Apple Developer ID, so a signature-based permission would not survive an update. An item created with `security` trusts the `security` tool, which Apple signs, so reading it through `security` does not depend on which aurl you run.
+Why `security` and not a program of aurl's own: the Keychain remembers which program may read an item by its code signature. A program with another signature is asked about again, and "Always Allow" lasts only while the signature stays the same. The release binaries of aurl are not signed with an Apple Developer ID: the arm64 binary has an ad-hoc signature that changes with every release, and the x86_64 binary has none. A permission given to aurl would therefore not survive an update. An item created with `security` trusts the `security` tool, which Apple signs. In a check on macOS 26, reading such an item through `security` raised no prompt with either of two aurl releases.
+
+Create the item with `security`, as shown above. An item created by another app, such as Keychain Access, trusts that app and may ask you the first time `security` reads it.
 
 Signed and notarized macOS releases cost an Apple Developer Program membership every year. If you want them, please sponsor the project.
 

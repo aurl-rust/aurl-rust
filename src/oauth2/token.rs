@@ -325,8 +325,8 @@ mod test {
     use super::*;
     use crate::test_support::TempDir;
 
-    fn temp_cache(name: &str) -> (TokenCache, TempDir) {
-        let dir = TempDir::new(name);
+    fn temp_cache(dir_label: &str) -> (TokenCache, TempDir) {
+        let dir = TempDir::new(dir_label);
         (TokenCache::new(dir.path().to_path_buf()), dir)
     }
 

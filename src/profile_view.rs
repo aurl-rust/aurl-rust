@@ -4,6 +4,7 @@ use crate::oauth2::OAuth2Config;
 use crate::profile::{Inspection, ProfileData, ProfileKey};
 use crate::report::Format;
 use crate::secret::SecretRef;
+use crate::secret::toml::{Arguments, Masking, masked};
 use crate::version::Version;
 
 const REDACTED: &str = "<redacted>";
@@ -20,16 +21,13 @@ fn secret_json(secret: &SecretRef) -> Value {
 }
 
 fn secret_text(secret: &SecretRef) -> String {
-    match secret {
-        SecretRef::Literal(_) => REDACTED.to_string(),
-        SecretRef::Env(name) => format!("{{ env = {:?} }}", name),
-        SecretRef::Command(line) => format!("{{ cmd = {:?} }} (arguments hidden)", line.program()),
-        SecretRef::Keychain(item) => format!(
-            "{{ keychain = {{ service = {:?}, account = {:?} }} }}",
-            item.service(),
-            item.account()
-        ),
-    }
+    masked(
+        secret,
+        Masking {
+            literal: REDACTED,
+            arguments: Arguments::Hidden,
+        },
+    )
 }
 
 fn version_entry(version: Version) -> (ProfileKey, Value, String) {
@@ -197,6 +195,13 @@ mod test {
             "{}",
             json
         );
+    }
+
+    #[test]
+    fn a_name_with_non_ascii_characters_is_quoted_as_toml_not_as_rust() {
+        let data = ProfileData::parse("client_secret = { env = \"名前\\t\" }").unwrap();
+        let text = show("dev", &Inspection::Supported(data), Format::Plain);
+        assert_eq!(text, "client_secret = { env = \"名前\\t\" }");
     }
 
     #[test]

@@ -1,4 +1,0 @@
-{
-  "name": "aurl",
-  "description": "Call OAuth2-protected HTTP APIs with aurl: it signs in, caches the token and sends the request"
-}

@@ -4,7 +4,7 @@ This file provides guidance for Claude Code when working on the aurl-rust reposi
 
 ## Project Overview
 
-**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Device Code (RFC 8628), Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` (or `--preset auth0|entra|okta|keycloak|google` with `--domain` / `--tenant` / `--realm`) creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery). `aurl login` / `logout` / `status` manage the cached token apart from requests. `aurl skill install --agent claude,cursor` writes the agent skill (also shipped as a Claude Code plugin: `.claude-plugin/`, `skills/aurl/SKILL.md`; run `claude plugin validate .` after changing them). `aurl profile list` / `show` / `validate` / `doctor` inspect profiles (secrets are never printed; `doctor` runs every check and exits 1 if one fails).
+**aurl-rust** is an OAuth2-enabled HTTP client CLI tool written in Rust. It automatically handles OAuth2 authentication flows (Authorization Code with PKCE, Device Code (RFC 8628), Password, Client Credentials), manages access token caching, and makes HTTP requests with automatic token injection. It can also output curl command snippets instead of executing requests directly. `aurl init --auth-server <URL>` (or `--preset auth0|entra|okta|keycloak|google` with `--domain` / `--tenant` / `--realm`) creates a profile from the authorization server's metadata (RFC 8414 / OIDC discovery). `aurl login` / `logout` / `status` manage the cached token apart from requests. `aurl skill install --agent claude,cursor` writes the agent skill (also shipped as a Claude Code plugin: `.claude-plugin/marketplace.json`, `plugins/aurl/`; run `claude plugin validate .` and `claude plugin validate plugins/aurl` after changing them; `version` in `plugins/aurl/.claude-plugin/plugin.json` must equal the crate version, which a test checks, so bump both for a release). `aurl profile list` / `show` / `validate` / `doctor` inspect profiles (secrets are never printed; `doctor` runs every check and exits 1 if one fails).
 
 ## Build and Test Commands
 
@@ -81,7 +81,7 @@ src/
 ├── doctor/
 │   ├── mod.rs        # `aurl profile doctor`: `Check` / `Status`, the pure checks (grant and PKCE support, secret availability from an observed `Presence`, cached token) and the report
 │   └── probe.rs      # The I/O behind the checks: `observe` (an environment variable or a keychain item as `Presence`; `None` for a literal or `cmd`, which are not checked), `secret_check`, `token_endpoint`. The check sequence is `cli::doctor_checks`, which stays in `cli.rs` because it uses the endpoint resolution (`endpoints_for`) that returns `AppError`
-├── skill.rs          # `aurl skill install|print|path`: the agent skill embedded from `skills/aurl/SKILL.md` (`include_str!`, so the plugin files and the binary can not drift), where each agent looks for it (`Agent`, `Scope`, `Roots`; `AURL_AGENT_HOME` replaces the home dir), and the install rules: a file that ends with aurl's version marker is replaced when the version differs, the same text is left alone, anything else is a conflict that stops every write unless `--force`
+├── skill.rs          # `aurl skill install|print|path`: the agent skill embedded from `plugins/aurl/skills/aurl/SKILL.md` (`include_str!`, so the plugin files and the binary can not drift), where each agent looks for it (`Agent`, `Scope`, `Roots`; `AURL_AGENT_HOME` replaces the home dir), and the install rules: a file that ends with aurl's version marker is replaced when the version differs, the same text is left alone, anything else is a conflict that stops every write unless `--force`
 ├── exec.rs           # `aurl exec`: environment variable name check, the exit code of the command (128 + signal), and `ExecError` (a profile with `allowed_hosts` is refused, because aurl can not limit where a command sends the token)
 ├── session.rs        # `Session`: what `login` / `status` show about a cached token, and when a person must sign in
 ├── oauth2/
@@ -112,6 +112,8 @@ src/
         ├── headers.rs         # Headers resolved by settings.rs
         └── timeout.rs         # Request timeout
 ```
+
+`docs/recipes.md` holds setups per authorization server, grant and agent workflow; keep its commands and TOML in line with `aurl init --help` and the profile table of the README.
 
 `tests/log_redaction.rs` runs the built binary against a local mock server and fails if a `SECRET-` value reaches the logs or an error message.
 

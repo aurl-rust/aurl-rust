@@ -82,10 +82,10 @@ $ aurl -p dev --output curl --redact https://api.example.com/me
 ## A tool that reads the token from the environment
 
 ```
-$ aurl exec dev --non-interactive --env GITHUB_TOKEN -- gh api /user
+$ aurl exec github --non-interactive --env GITHUB_TOKEN -- gh api /user
 ```
 
-The command and everything it starts can read the token while it runs, and aurl can not limit where it sends it. So `aurl exec` is refused for a profile with `allowed_hosts`. Prefer `aurl` itself whenever the tool is just an HTTP client.
+The command and everything it starts can read the token while it runs, and aurl can not limit where it sends it. So `aurl exec` is refused for a profile with `allowed_hosts`: `github` here is a profile without it, not the `dev` profile above. Prefer `aurl` itself whenever the tool is just an HTTP client.
 
 ## Install aurl and the agent skill with mise
 

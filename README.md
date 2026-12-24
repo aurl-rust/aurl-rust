@@ -71,7 +71,7 @@ The command is `aurl`.
 
 ## Quick start
 
-Three commands: create a profile, sign in as a person, then let the agent call the API.
+Create a profile, sign in as a person, install the agent skill, then let the agent call the API.
 
 ```
 $ aurl init --auth-server https://idp.example.com/realms/foo --client-id my-client -p dev

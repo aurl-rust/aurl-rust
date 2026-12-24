@@ -1,0 +1,9 @@
+{
+  "name": "aurl",
+  "version": "1.0.1",
+  "description": "Call OAuth2-protected HTTP APIs with aurl: it signs in, caches the token and sends the request",
+  "author": { "name": "Sasaki Kazuhiro" },
+  "homepage": "https://github.com/aurl-rust/aurl-rust",
+  "repository": "https://github.com/aurl-rust/aurl-rust",
+  "license": "Apache-2.0"
+}
